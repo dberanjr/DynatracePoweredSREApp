@@ -18,12 +18,38 @@ async function loadCatalogIds() {
   return new Set(records.map((r) => String(r.appId || '').trim().toLowerCase()).filter(Boolean));
 }
 
+// alternate ID -> primary ID, from /lookups/dtsrepoweredapp/app_ids (empty when there is none).
+async function loadAliasMap() {
+  const map = new Map();
+  try {
+    const started = await queryExecutionClient.queryExecute({
+      body: { query: 'load "/lookups/dtsrepoweredapp/app_ids" | limit 50000', maxResultRecords: 50000, requestTimeoutMilliseconds: 30000 },
+    });
+    let records = started.result ? started.result.records || [] : null;
+    for (let i = 0; records === null && i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const p = await queryExecutionClient.queryPoll({ requestToken: started.requestToken });
+      if (p.state === 'SUCCEEDED') records = (p.result && p.result.records) || [];
+      else if (p.state !== 'NOT_STARTED' && p.state !== 'RUNNING') return map;
+    }
+    for (const r of records || []) {
+      const alias = String(r.alias_id || '').trim().toLowerCase();
+      const primary = String(r.appId || '').trim().toLowerCase();
+      if (alias && primary && alias !== '__none__') map.set(alias, primary);
+    }
+  } catch (e) {
+    // no alias table
+  }
+  return map;
+}
+
 // The naming rule (same as nameWordsExpr in ui/app/queries/maturityQueries.ts): a name belongs to an application when the
 // application's ID is one of its WORDS, ignoring case. Words are separated by whitespace and _ - : / . , ( ) [ ] |
 const nameWords = (name) => String(name || '').toLowerCase().split(/[\s_\-:/.,()[\]|]+/).filter(Boolean);
 
 export default async function () {
   const catalogIds = await loadCatalogIds();
+  const aliases = await loadAliasMap();
   // 1. Page through all dashboard documents
   const docs = [];
   let pageKey = null;
@@ -46,9 +72,13 @@ export default async function () {
   for (const d of docs) {
     const name = d.name || '';
     if (!sloRe.test(name)) continue;
-    for (const appId of new Set(nameWords(name))) {
-      if (catalogIds.has(appId)) counts[appId] = (counts[appId] || 0) + 1;
+    // each application once per dashboard, even when the name carries two of its IDs
+    const apps = new Set();
+    for (const word of nameWords(name)) {
+      const appId = aliases.get(word) || word;
+      if (catalogIds.has(appId)) apps.add(appId);
     }
+    for (const appId of apps) counts[appId] = (counts[appId] || 0) + 1;
   }
 
   // 3. Build CSV (header skipped on upload via skippedRecords:1)

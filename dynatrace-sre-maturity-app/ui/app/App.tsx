@@ -25,11 +25,11 @@ import { LookupsPage } from "./pages/LookupsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { CoveragePage } from "./pages/CoveragePage";
 import { ReadinessPage } from "./pages/ReadinessPage";
-import { appIdFromEntityTags, APP_ID_MAP_PATH } from "./queries/maturityQueries";
+import { appIdFromEntityTags, APP_ID_MAP_PATH, expandAppId } from "./queries/maturityQueries";
 import { ThemeToggleButton } from "./components/ThemeToggle";
 import { DemoModeToggleButton, DemoModeBanner } from "./components/DemoModeToggle";
 
-import { APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_MAX_LENGTH } from "./settings/appSettings";
+import { APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_MAX_LENGTH, HAS_ALT_IDS } from "./settings/appSettings";
 export interface Timeframe {
   from: string;
   to: string;
@@ -49,7 +49,7 @@ const APP_ID_LOOKUP_QUERY = `${LOAD.cmdb}
 // Fallback: derive application ID values from entity tags (no application name available)
 const APP_ID_FALLBACK_QUERY = `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | filter isNotNull(${APP_ID_FIELD})
 | fieldsAdd appId = upper(${APP_ID_FIELD})
 | filter stringLength(appId) <= ${APP_ID_MAX_LENGTH}
@@ -68,6 +68,8 @@ const SHOW_TIMEFRAME_SELECTOR = false;
 // A missing map makes every scoring query fail with UNKNOWN_TABULAR_FILE. Probe for it once so the
 // app can say what is wrong and where to fix it, instead of showing a wall of per-card errors.
 const APP_ID_MAP_PROBE_QUERY = `load "${APP_ID_MAP_PATH}" | limit 1`;
+// With alternate identifier columns in Settings the queries read the alias table the catalog workflow writes.
+const ALIAS_PROBE_QUERY = HAS_ALT_IDS ? `${LOAD.appIds} | limit 1` : "data record(skip = true) | limit 0";
 const isMissingLookup = (err: unknown): boolean =>
   !!err && /UNKNOWN_TABULAR_FILE|doesn't exist/i.test(`${(err as { message?: string }).message ?? ""} ${JSON.stringify(err)}`);
 
@@ -112,6 +114,8 @@ export const App = () => {
 
   const { error: mapProbeError } = useDql({ query: APP_ID_MAP_PROBE_QUERY });
   const mapMissing = isMissingLookup(mapProbeError);
+  const { error: aliasProbeError } = useDql({ query: ALIAS_PROBE_QUERY });
+  const aliasMissing = HAS_ALT_IDS && isMissingLookup(aliasProbeError);
 
   // Empty string before the list loads: pages already tolerate an application ID with no data, and this avoids
   // querying for a placeholder code that was never a real application.
@@ -174,6 +178,15 @@ export const App = () => {
             <MessageContainer.Actions>
               <Link to="/lookups">Open Lookups</Link>
             </MessageContainer.Actions>
+          </MessageContainer>
+        )}
+        {aliasMissing && (
+          <MessageContainer variant="warning" style={{ margin: "8px 16px" }}>
+            <MessageContainer.Title>Alternate {APP_ID_LABEL} table not found</MessageContainer.Title>
+            <MessageContainer.Description>
+              Settings list more than one identifier column, but the lookup /lookups/dtsrepoweredapp/app_ids does not exist yet, so
+              pages that read it will show errors. Run the "Build /lookups/dtsrepoweredapp/cmdb" workflow once; it writes the table.
+            </MessageContainer.Description>
           </MessageContainer>
         )}
         <ErrorBoundary>

@@ -371,9 +371,9 @@ const SourceEditor = ({
         <div style={{ fontWeight: 700, fontSize: 13 }}>Other columns that hold the {APP_ID_LABEL}</div>
         <div style={{ fontSize: 12, color: muted, marginBottom: 6 }}>
           If your table has several identifier columns for the same application (for example <code>app_number</code> and a second ID),
-          add them here. Entities may be tagged with the value of <strong>any</strong> of these columns, and each value that has data in
-          Grail becomes its own row of the catalog, with the same name and tier, so none of the data is missed. The column chosen above
-          is the first; the rest are listed here (up to {MAX_ID_COLUMNS - 1}).
+          add them here. Entities may be tagged with the value of <strong>any</strong> of these columns. The column chosen above is the
+          primary ID that the application is listed under; the others are alternates (up to {MAX_ID_COLUMNS - 1}). Data tagged with an alternate ID
+          is counted under the primary one, and the catalog lists the alternates in its <code>alt_ids</code> column.
         </div>
         {value.idColumns.map((c, i) => {
           const dup = c.trim() !== "" && (c.trim() === (value.columns.appId ?? "").trim() || value.idColumns.findIndex((x) => x.trim() === c.trim()) !== i);

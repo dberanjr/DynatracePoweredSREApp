@@ -91,18 +91,23 @@ applications never reach the picker or the leaderboard. The other kinds, each wr
 
 | Column | Meaning |
 |---|---|
-| `id_column` | the source column this ID came from |
-| `all_ids` | every identifier of the same source row, comma separated |
+| `alt_ids` | the application's other (alternate) identifiers, comma separated |
 | `nodes` | Smartscape nodes carrying the ID |
 | `entities` | services and hosts tagged with the ID (also resolved through the application name map) |
 | `logs` | of those, how many wrote logs in the last 2 hours (a 1-in-100 sample of logs) |
 | `metrics` | of those, how many reported service request counts or host CPU in the last 2 hours |
 | `events` | events carrying the ID as an attribute named after a tag key (last 24 hours) |
 
-**Several identifier columns.** When the source table has more than one ID column per application, every ID value that is on a
-Smartscape node and has other data becomes its own catalog row, with the same name, tier and owner, so none of the data is
-missed. An application whose entities are tagged with two different IDs therefore appears twice in the picker and the
-leaderboard, once per ID, each with the data tagged with that ID. If the table has several rows for the same ID, the first one wins.
+**Several identifier columns.** When the source table has more than one ID column per application, the column chosen as
+Application ID gives the **primary** ID and the others are **alternates**. The catalog has one row per application, keyed by the
+primary ID, with the alternates in `alt_ids` and the data counts added up over all of the application's IDs; a row is kept if any of
+its IDs is on a Smartscape node and the application has other data. The workflow also writes `/lookups/dtsrepoweredapp/app_ids`
+(alias_id, appId), one row per alternate. Every query, workflow and snapshot event that finds an application's ID in an entity tag,
+a cloud tag, a Guardian tag or a name maps an alternate ID to the primary one through that table, so an entity tagged with an
+alternate ID counts for the application, and an entity tagged with two of its IDs counts once. If the table has several rows for the
+same primary ID, the first one wins, and an alternate that is another application's primary ID is ignored.
+**After changing the identifier columns, or upgrading to a version that uses them, run this workflow first**: the app and the
+other workflows read `app_ids`, and the app shows a warning until it exists. With a single identifier column nothing changes.
 
 Logs, metrics and traces rarely carry the tag themselves, so they are attributed through the entities that wrote them. If one
 of these queries fails (for example an entity type the tenant does not have), that kind is left out of the test and noted in

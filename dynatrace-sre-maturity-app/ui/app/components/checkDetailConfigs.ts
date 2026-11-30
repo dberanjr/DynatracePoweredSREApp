@@ -3,7 +3,7 @@
 // Keep in sync with ScorecardsPage.tsx when queries change.
 
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, appIdFromWorkflowTitle, appIdForWorkflowTitle, appIdFromNameWords, nameWordsExpr, hasTierLookup } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, appIdFromWorkflowTitle, appIdForWorkflowTitle, appIdFromNameWords, nameWordsExpr, hasTierLookup, expandAppId, cloudTagIsApp, cloudAppIdLines, canonNL } from "../queries/maturityQueries";
 
 import { APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG, APP_ID_TAG_KEY } from "../settings/appSettings";
 export interface CheckDetailConfig {
@@ -142,7 +142,7 @@ export const CHECK_DETAIL_CONFIGS: Record<string, CheckDetailConfig> = {
 | limit 100000
 | filter lifetime[end] > asTimestamp(now()-2h)
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | filter ${APP_ID_FIELD} == lower("${appId}")
 | dedup id
 | lookup [
@@ -178,7 +178,7 @@ ${appIdFromEntityTags()}
     fetch dt.entity.host
     | filter lifetime[end] > asTimestamp(now()-2h)
     ${appIdFromEntityTags()}
-    | expand ${APP_ID_FIELD}
+    ${expandAppId()}
     | filter ${APP_ID_FIELD} == lower("${appId}")
     | dedup id
     | fields id
@@ -196,7 +196,7 @@ ${appIdFromEntityTags()}
     scorecardSnippet: `fetch dt.entity.host
 | filter lifetime[end] > asTimestamp(now()-2h)
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 // PaaS-injected hosts (ECS Fargate, EKS Fargate, etc.) never get a
 // monitoringMode value — PaaS OneAgent has no partial mode, it's always
 // full-stack or not present at all — so a null mode here still counts.
@@ -220,7 +220,7 @@ ${appIdFromEntityTags()}
     chartType: "table",
     detailQuery: (appId: string) => `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | filter ${APP_ID_FIELD} == lower("${appId}")
 | dedup id
 | lookup [
@@ -235,7 +235,7 @@ ${appIdFromEntityTags()}
 | lookup [
     fetch dt.entity.service
     ${appIdFromEntityTags()}
-    | expand ${APP_ID_FIELD}
+    ${expandAppId()}
     | filter ${APP_ID_FIELD} == lower("${appId}")
     | dedup id
     | fields id
@@ -249,7 +249,7 @@ ${appIdFromEntityTags()}
     serviceRowClick: true,
     scorecardSnippet: `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | summarize serviceCount = count(), by:{${APP_ID_FIELD}}
 
 // Pass: serviceCount > 0
@@ -311,7 +311,7 @@ ${appIdFromEntityTags()}
     chartType: "table",
     detailQuery: (appId: string) => `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | filter ${APP_ID_FIELD} == lower("${appId}")
 | dedup id
 | fieldsFlatten calls, prefix:"calls_"
@@ -443,18 +443,18 @@ fetch dt.entity.service
     detailQuery: (appId: string) => `smartscapeNodes "AWS*"
 | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
 | fieldsAdd provider = "AWS", displayName = coalesce(aws.resource.id, name), region = aws.region
-| filter lower(${APP_ID_CLOUD_TAG}) == lower("${appId}")
+${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
 | append [
     smartscapeNodes "AZURE*"
     | fieldsFlatten \`tags:azure\`, fields:{${APP_ID_CLOUD_TAG}}
     | fieldsAdd provider = "Azure", displayName = coalesce(azure.resource.name, azure.resource.id, name), region = azure.location
-    | filter lower(${APP_ID_CLOUD_TAG}) == lower("${appId}")
+    ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
   ]
 | append [
     smartscapeNodes "GCP*"
     | fieldsFlatten \`tags:gcp_labels\`, fields:{${APP_ID_CLOUD_TAG}}
     | fieldsAdd provider = "GCP", displayName = coalesce(gcp.resource.name, gcp.resource.id, name), region = gcp.region
-    | filter lower(${APP_ID_CLOUD_TAG}) == lower("${appId}")
+    ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
   ]
 | sort type asc, displayName asc
 | fields type, name = displayName, region, provider, entityId = id
@@ -463,18 +463,18 @@ fetch dt.entity.service
     secondaryQuery: (appId: string) => `smartscapeNodes "AWS*"
 | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
 | fieldsAdd provider = "AWS", cloudRegion = aws.region
-| filter lower(${APP_ID_CLOUD_TAG}) == lower("${appId}")
+${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
 | append [
     smartscapeNodes "AZURE*"
     | fieldsFlatten \`tags:azure\`, fields:{${APP_ID_CLOUD_TAG}}
     | fieldsAdd provider = "Azure", cloudRegion = azure.location
-    | filter lower(${APP_ID_CLOUD_TAG}) == lower("${appId}")
+    ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
   ]
 | append [
     smartscapeNodes "GCP*"
     | fieldsFlatten \`tags:gcp_labels\`, fields:{${APP_ID_CLOUD_TAG}}
     | fieldsAdd provider = "GCP", cloudRegion = gcp.region
-    | filter lower(${APP_ID_CLOUD_TAG}) == lower("${appId}")
+    ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
   ]
 | summarize count = count(), regions = collectDistinct(cloudRegion), resourceType = takeFirst(aws.resource.type), by:{type, provider}
 | sort count desc
@@ -494,7 +494,8 @@ fetch dt.entity.service
     smartscapeNodes "GCP*"
     | fieldsFlatten \`tags:gcp_labels\`, fields:{${APP_ID_CLOUD_TAG}}
   ]
-| summarize cloudCount = count(), by:{${APP_ID_FIELD} = lower(${APP_ID_CLOUD_TAG})}
+${cloudAppIdLines(APP_ID_CLOUD_TAG)}
+| summarize cloudCount = count(), by:{${APP_ID_FIELD} = cloudApp}
 
 // Pass: cloudCount > 0
 // N/A:  cloudCount == 0 (no cloud resources — not a failure for non-cloud apps)
@@ -514,7 +515,7 @@ fetch dt.entity.service
     chartType: "table",
     detailQuery: (appId: string) => `fetch dt.entity.application, from:now()-1000d
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | filter ${APP_ID_FIELD} == lower("${appId}")
 | dedup entity.name
 | fields app = entity.name, type = "RUM",
@@ -547,7 +548,7 @@ fetch dt.entity.synthetic_test
     chartType: "table",
     detailQuery: (appId: string) => `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | filter ${APP_ID_FIELD} == lower("${appId}")
 | dedup id
 | fields id, entity.name
@@ -572,7 +573,7 @@ ${appIdFromEntityTags()}
   filter: { dt.entity.service in [
       fetch dt.entity.service
       ${appIdFromEntityTags()}
-      | expand ${APP_ID_FIELD}
+      ${expandAppId()}
       | filter ${APP_ID_FIELD} == lower("${appId}")
       | fields id
   ] }
@@ -582,7 +583,7 @@ ${appIdFromEntityTags()}
       filter: { dt.entity.service in [
           fetch dt.entity.service
           ${appIdFromEntityTags()}
-          | expand ${APP_ID_FIELD}
+          ${expandAppId()}
           | filter ${APP_ID_FIELD} == lower("${appId}")
           | fields id
       ] }
@@ -595,7 +596,7 @@ ${appIdFromEntityTags()}
       filter: { dt.entity.process_group in [
           fetch dt.entity.process_group
           ${appIdFromEntityTags()}
-          | expand ${APP_ID_FIELD}
+          ${expandAppId()}
           | filter ${APP_ID_FIELD} == lower("${appId}")
           | fields id
       ] }
@@ -1000,7 +1001,7 @@ fetch events, from:now()-30d
 | filter matchesValue(\`dt.automation_engine.workflow.title\`,
     "* Production Dynatrace Alerts")
 | fieldsAdd wfAppId = lower(arrayFirst(splitString(
-    \`dt.automation_engine.workflow.title\`, " ")))
+    \`dt.automation_engine.workflow.title\`, " ")))${canonNL("wfAppId")}
 | summarize itsmWorkflows = countDistinct(\`dt.automation_engine.workflow.id\`),
   by:{wfAppId}
 
@@ -1339,7 +1340,7 @@ ${appIdFromNameWords("event.name", "appId", "burnWord")}
     detailQuery: (appId: string) => `smartscapeNodes "AWS*"
 | filter matchesValue(type, "AWS_AUTOSCALING_AUTOSCALINGGROUP", "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "AWS_EKS_NODEGROUP")
 | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
-| filter lower(${APP_ID_CLOUD_TAG}) == lower("${appId}")
+${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
 | fieldsAdd mechanism = if(type == "AWS_AUTOSCALING_AUTOSCALINGGROUP", "EC2 Auto Scaling Group",
     else: if(type == "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "ECS Service Auto Scaling",
       else: "EKS Managed Nodegroup"))
@@ -1356,7 +1357,7 @@ ${appIdFromNameWords("event.name", "appId", "burnWord")}
     secondaryQuery: (appId: string) => `smartscapeNodes "AWS*"
 | filter matchesValue(type, "AWS_AUTOSCALING_AUTOSCALINGGROUP", "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "AWS_EKS_NODEGROUP")
 | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
-| filter lower(${APP_ID_CLOUD_TAG}) == lower("${appId}")
+${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
 | fieldsAdd mechanism = if(type == "AWS_AUTOSCALING_AUTOSCALINGGROUP", "EC2 Auto Scaling Group",
     else: if(type == "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "ECS Service Auto Scaling",
       else: "EKS Managed Nodegroup"))
@@ -1377,12 +1378,13 @@ ${appIdFromNameWords("event.name", "appId", "burnWord")}
 smartscapeNodes "AWS*"
 | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
 | filter isNotNull(${APP_ID_CLOUD_TAG})
+${cloudAppIdLines(APP_ID_CLOUD_TAG)}
 | summarize
     cloudTotal = count(),
     asgCount   = countIf(type == "AWS_AUTOSCALING_AUTOSCALINGGROUP"),
     ecsScale   = countIf(type == "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET"),
     ngCount    = countIf(type == "AWS_EKS_NODEGROUP"),
-  by:{appId = lower(${APP_ID_CLOUD_TAG})}
+  by:{appId = cloudApp}
 | fieldsAdd scaleTargets = asgCount + ecsScale + ngCount
 
 // Pass: scaleTargets > 0
@@ -1434,7 +1436,7 @@ smartscapeNodes "AWS*"
     detailQuery: (appId: string) => `fetch events, from:now()-30d
 | filter event.kind == "SDLC_EVENT"
 | filter event.type == "validation" and event.status == "finished"
-| fieldsAdd appId = lower(splitString(splitString(dt.srg.tags, "\\"${APP_ID_CLOUD_TAG}\\":[\\"")[1], "\\"")[0])
+| fieldsAdd appId = lower(splitString(splitString(dt.srg.tags, "\\"${APP_ID_CLOUD_TAG}\\":[\\"")[1], "\\"")[0])${canonNL("appId")}
 | filter appId == lower("${appId}")
 | fieldsAdd trigger = coalesce(\`dt.automation_engine.workflow_execution.trigger.type\`, "Manual")
 | fieldsAdd objectives = concat(
@@ -1453,7 +1455,7 @@ smartscapeNodes "AWS*"
     fetch events, from:now()-30d
     | filter event.kind == "SDLC_EVENT"
     | filter event.type == "validation" and event.status == "finished"
-    | fieldsAdd appId = lower(splitString(splitString(dt.srg.tags, "\\"${APP_ID_CLOUD_TAG}\\":[\\"")[1], "\\"")[0])
+    | fieldsAdd appId = lower(splitString(splitString(dt.srg.tags, "\\"${APP_ID_CLOUD_TAG}\\":[\\"")[1], "\\"")[0])${canonNL("appId")}
     | filter appId == lower("${appId}")
     | fieldsAdd series = "Guardian validations"
   ]
@@ -1474,7 +1476,7 @@ fetch events, from:now()-30d
 | filter event.kind == "SDLC_EVENT"
 | filter event.type == "validation" and event.status == "finished"
 | fieldsAdd appId = lower(splitString(splitString(
-    dt.srg.tags, "\\"${APP_ID_CLOUD_TAG}\\":[\\"")[1], "\\"")[0])
+    dt.srg.tags, "\\"${APP_ID_CLOUD_TAG}\\":[\\"")[1], "\\"")[0])${canonNL("appId")}
 | filter isNotNull(appId)
 | fieldsAdd trig = coalesce(
     \`dt.automation_engine.workflow_execution.trigger.type\`, "Manual")

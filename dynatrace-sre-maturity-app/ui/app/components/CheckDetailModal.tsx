@@ -10,6 +10,7 @@ import { HardcodedBadge } from "./HardcodedBadge";
 import { SmartscapeViewMenu } from "./SmartscapeViewMenu";
 
 import { APP_ID_FIELD, APP_ID_TAG_KEYS, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG, SLO_ID_FROM_COLUMN } from "../settings/appSettings";
+import { cloudTagIsApp } from "../queries/maturityQueries";
 interface Props {
   checkKey: string;
   currentValue: string;
@@ -1490,7 +1491,7 @@ function useAppInfo(appId: string) {
 function useCloudAccountInfo(appId: string) {
   const query = `smartscapeNodes "AWS*"
 | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
-| filter lower(${APP_ID_CLOUD_TAG}) == lower("${appId}")
+${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
 | summarize accountIds = collectDistinct(aws.account.id)
 | expand accountIds
 | lookup [

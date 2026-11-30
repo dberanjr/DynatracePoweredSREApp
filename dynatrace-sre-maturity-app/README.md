@@ -62,7 +62,7 @@ and every workflow sees the same ones. The first Save creates the table and need
   its columns fills each catalog field (ID, name, tier, status, director, owner, support group). **Detect columns** reads
   your table and suggests names. The "Build /lookups/dtsrepoweredapp/cmdb" workflow reads these settings, normalises your
   table into `/lookups/dtsrepoweredapp/cmdb`, and keeps only applications on a Smartscape node that also have data in Grail (tagged entities, logs, metrics or events),
-  with a count per kind. The source table may have several identifier columns for one application; each ID that has data becomes a catalog row.
+  with a count per kind. The source table may have several identifier columns for one application: the first is the primary ID the application is listed under, the others are alternates that map to it (`/lookups/dtsrepoweredapp/app_ids`).
 
 All other lookup tables are fixed at `/lookups/dtsrepoweredapp/<table>` with fixed columns (the ID column is always
 `appId`), written by the workflows or the Lookups tab.

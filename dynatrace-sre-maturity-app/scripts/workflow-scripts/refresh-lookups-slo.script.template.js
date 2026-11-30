@@ -9,6 +9,8 @@ __RUNTIME_CONFIG__
 
 let TAG_KEYS = [];
 let CATALOG_IDS = new Set();
+let ALIASES = new Map();   // alternate ID -> primary ID
+const canon = (id) => ALIASES.get(id) || id;
 
 // The application IDs of the catalog (/lookups/dtsrepoweredapp/cmdb), lower case. A name only counts for an application that exists there.
 async function loadCatalogIds() {
@@ -33,16 +35,18 @@ const nameWords = (name) => String(name || '').toLowerCase().split(/[\s_\-:/.,()
 function sloAppId(s) {
   for (const key of TAG_KEYS) {
     const tag = (s.tags || []).find((t) => t.toLowerCase().startsWith(key + ':'));
-    if (tag) return tag.slice(key.length + 1).trim().toLowerCase();
+    if (tag) return canon(tag.slice(key.length + 1).trim().toLowerCase());
   }
   // No tag: the first word of the name that is an application ID of the catalog.
-  return nameWords(s.name).find((w) => CATALOG_IDS.has(w)) || '';
+  const word = nameWords(s.name).find((w) => CATALOG_IDS.has(w) || ALIASES.has(w));
+  return word ? canon(word) : '';
 }
 
 export default async function () {
   const cfg = await loadAppConfig();
   TAG_KEYS = cfg.tagKeys.map((k) => k.toLowerCase());
   CATALOG_IDS = await loadCatalogIds();
+  ALIASES = await loadAliasMap();
   // 1. Page through all SLOs
   const slos = [];
   let pageKey = null;

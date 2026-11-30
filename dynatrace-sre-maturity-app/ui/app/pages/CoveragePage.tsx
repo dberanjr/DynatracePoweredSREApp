@@ -2,7 +2,7 @@ import React, { useId, useMemo, useState } from "react";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Heading, Paragraph } from "@dynatrace/strato-components/typography";
 import { useDql } from "../hooks/useDql";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, unmappedApplicationsQuery, APP_ID_MAP_ROWS_QUERY, appIdFromWorkflowTitle } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, unmappedApplicationsQuery, APP_ID_MAP_ROWS_QUERY, appIdFromWorkflowTitle, expandAppId } from "../queries/maturityQueries";
 import {
   INK,
   cardStyle,
@@ -35,7 +35,7 @@ const CMDB_QUERY = `${LOAD.cmdb}
 // application ID codes found in `${APP_ID_TAG_KEY}:<code>` tags on one entity type, with how many entities carry each.
 const tagCodes = (entityFetch: string, countField: string) => `${entityFetch}
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | summarize ${countField} = count(), by:{${APP_ID_FIELD}}`;
 
 const SERVICES_QUERY = tagCodes("fetch dt.entity.service", "n");

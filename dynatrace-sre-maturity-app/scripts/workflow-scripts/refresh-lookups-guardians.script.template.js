@@ -7,6 +7,7 @@ __RUNTIME_CONFIG__
 // Site Reliability Guardian settings objects, matching on the application ID tag (the key comes from the run-time config; "appci" is accepted as a shorthand).
 export default async function () {
   const cfg = await loadAppConfig();
+  const aliases = await loadAliasMap();   // alternate ID -> primary ID
   const TAG_KEYS = [...cfg.tagKeys, cfg.cloudTagKey, 'appci'].map((k) => k.toLowerCase());
   // 1. Read all guardian settings objects
   const res = await settingsObjectsClient.getSettingsObjects({
@@ -26,7 +27,7 @@ export default async function () {
       if (i > 0) {
         const k = String(t).slice(0, i).trim().toLowerCase();
         const v = String(t).slice(i + 1).trim().toLowerCase();
-        if (TAG_KEYS.includes(k) && v) appIds.add(v);
+        if (TAG_KEYS.includes(k) && v) appIds.add(aliases.get(v) || v);
       }
     }
     for (const a of appIds) counts[a] = (counts[a] || 0) + 1;

@@ -1,3 +1,30 @@
+import { queryExecutionClient } from '@dynatrace-sdk/client-query';
+// Alternate IDs (Settings list more than one identifier column): an application is also known by the IDs in
+// /lookups/dtsrepoweredapp/app_ids (alias_id -> appId). The ID itself plus its aliases, lower case; just the ID when there are none.
+async function idsOfApplication(appId: string): Promise<Set<string>> {
+  const ids = new Set<string>([appId]);
+  if (!/^[a-z0-9_-]{1,64}$/.test(appId)) return ids;
+  try {
+    const started = await queryExecutionClient.queryExecute({
+      body: { query: `load "/lookups/dtsrepoweredapp/app_ids" | filter appId == "${appId}" | fields alias_id | limit 100`, maxResultRecords: 100 },
+    });
+    let records: Array<Record<string, unknown> | null> | undefined = started.result?.records;
+    for (let i = 0; !records && i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const p = await queryExecutionClient.queryPoll({ requestToken: started.requestToken! });
+      if (p.state === 'SUCCEEDED') records = p.result?.records ?? [];
+      else if (p.state !== 'NOT_STARTED' && p.state !== 'RUNNING') return ids;
+    }
+    for (const r of records ?? []) {
+      const alias = String(r?.alias_id ?? '').trim().toLowerCase();
+      if (alias && alias !== '__none__') ids.add(alias);
+    }
+  } catch {
+    // no alias table: the application has no alternate IDs
+  }
+  return ids;
+}
+
 // The naming rule (same as the app's queries, see nameWordsExpr in ui/app/queries/maturityQueries.ts): a name belongs to an
 // application when the application's ID is one of its WORDS, ignoring case. Words are separated by whitespace and _ - : / . , ( ) [ ] |
 const nameWords = (name: string): string[] => name.toLowerCase().split(/[\s_\-:/.,()[\]|]+/).filter(Boolean);
@@ -46,10 +73,11 @@ export default async function (input: unknown = undefined) {
   // Any of the configured tag keys identifies the application (the app sends its list; appCiField is the older single key).
   const tagKeys = (Array.isArray(raw?.tagKeys) ? raw.tagKeys : [raw?.appCiField]).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean);
   const byTag = raw?.sloIdFromTag === true && tagKeys.length > 0;
+  const ids = await idsOfApplication(appId);
   const matches = slos.filter((s) =>
     byTag
-      ? (s.tags || []).some((t) => tagKeys.some((k) => t.toLowerCase() === `${k}:${appId}`))
-      : nameWords(s.name || '').includes(appId),
+      ? (s.tags || []).some((t) => tagKeys.some((k) => [...ids].some((id) => t.toLowerCase() === `${k}:${id}`)))
+      : nameWords(s.name || '').some((w) => ids.has(w)),
   );
 
   const details: SloDetail[] = matches.map((s) => {

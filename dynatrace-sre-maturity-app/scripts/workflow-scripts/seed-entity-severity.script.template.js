@@ -53,7 +53,7 @@ const SEED_QUERY = [
   '| fieldsAdd calledByService = called_by[dt.entity.service]',
   '| filter serviceType == "WEB_REQUEST_SERVICE" and (isNotNull(byApp) or isNull(calledByService))',
   APP_ID_FROM_SERVICE_TAGS,
-  '| expand appId',
+  '__EXPAND_APPID__',
   '| filter stringLength(appId) <= __IDMAX__',
   '| lookup [',
   '    ' + LOAD_CMDB,

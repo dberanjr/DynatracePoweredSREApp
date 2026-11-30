@@ -39,7 +39,7 @@ const toTemplateLiteral = (s) => "`" + s.replace(/\\/g, "\\\\").replace(/`/g, "\
 const pathOf = (key) => core.LOOKUP_DEFS[key].defaultPath;
 
 // Left in the generated script on purpose; the workflow fills them in at run time.
-const RUNTIME_PLACEHOLDERS = new Set(["__APPIDKEY__", "__CLOUDTAGKEY__", "__IDMAX__", "__TAGHIT__"]);
+const RUNTIME_PLACEHOLDERS = new Set(["__APPIDKEY__", "__CLOUDTAGKEY__", "__IDMAX__", "__TAGHIT__", "__CANON__", "__EXPAND_APPID__", "__F__"]);
 const RUNTIME_SNIPPET = readFileSync(join(root, "scripts/workflow-scripts/_runtime-config.snippet.js"), "utf8").replace(/\s+$/, "");
 
 const fill = (script, vars) => {
@@ -78,6 +78,7 @@ const TARGETS = [
     fill: () => `const APP_ID_FROM_ENTITY_TAGS = ${toTemplateLiteral(q.appIdFromEntityTags())};`,
     vars: () => ({
       __DEST_PATH__: pathOf("cmdb"),
+      __ALIAS_PATH__: pathOf("appIds"),
       // Settings field key -> catalog column, in the order the catalog is written; the first is the application ID.
       __FIELD_TO_OUT__: JSON.stringify(
         Object.fromEntries(Object.entries(core.LOOKUP_DEFS.cmdb.fields).map(([f, d]) => [f, d.canonical === core.APP_ID_TOKEN ? "appId" : d.canonical])),
@@ -143,7 +144,7 @@ for (const t of TARGETS) {
     if (script.split(t.placeholder).length !== 2) throw new Error(`${t.template} must contain ${t.placeholder} exactly once`);
     script = script.replace(t.placeholder, () => t.fill());
   }
-  script = fill(script.replace("__RUNTIME_CONFIG__", () => RUNTIME_SNIPPET), t.vars());
+  script = fill(script.replace("__RUNTIME_CONFIG__", () => RUNTIME_SNIPPET), { __CANON_LINES__: toTemplateLiteral(q.canonicalAppIdLines("__F__")), ...t.vars() });
   if (!script.endsWith("\n")) script += "\n";
 
   // Locate the task's `script` value in the YAML source and replace just that text as a block literal.

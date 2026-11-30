@@ -63,6 +63,16 @@ export const LOOKUP_DEFS = {
       appId: { canonical: APP_ID_TOKEN, default: "appId", label: "Application ID", hint: "Application identifier it maps to" },
     },
   },
+  appIds: {
+    label: "Application ID aliases",
+    description: "One row per alternate identifier of an application, pointing at its primary ID. Written by the catalog workflow when Settings list more than one identifier column; queries use it to count data tagged with an alternate ID under the primary one.",
+    defaultPath: `${LOOKUP_FOLDER}/app_ids`,
+    fixedColumns: true,
+    fields: {
+      aliasId: { canonical: "alias_id", default: "alias_id", label: "Alternate ID", hint: "Value found in entity tags" },
+      appId: { canonical: APP_ID_TOKEN, default: "appId", label: "Application ID", hint: "The primary ID it stands for" },
+    },
+  },
   criticalServices: {
     label: "Critical services",
     description: "One row per critical service, with the Dynatrace entity IDs it resolved to (space separated, or \"-\" when unresolved).",
@@ -285,6 +295,8 @@ export interface SreConfig {
   paths: Record<LookupKey, string>;
   /** True when the SLO table has an Application ID column (otherwise the ID is the first word of the SLO name that is an application ID). */
   sloIdFromColumn: boolean;
+  /** True when Settings list alternate identifier columns, so queries map an alternate ID to the primary one (see canonicalAppIdLines). */
+  hasAltIds: boolean;
   /** Chips for the application profile banners. */
   profileFields: ProfileField[];
   /** Tier value rules for the leaderboard. */
@@ -300,7 +312,7 @@ export const normalizeIdMaxLength = (v: unknown): number => {
   return Number.isInteger(n) && n >= 1 && n <= 64 ? n : DEFAULT_ID_MAX_LENGTH;
 };
 
-export function resolveConfig(tagKeys: string[], lookups: LookupSettings, catalog: CatalogSettings = defaultCatalogSettings(), cloudTagKeyOverride = "", idMaxLength = DEFAULT_ID_MAX_LENGTH, tagKeysRuntime = false): SreConfig {
+export function resolveConfig(tagKeys: string[], lookups: LookupSettings, catalog: CatalogSettings = defaultCatalogSettings(), cloudTagKeyOverride = "", idMaxLength = DEFAULT_ID_MAX_LENGTH, tagKeysRuntime = false, hasAltIds = false): SreConfig {
   const appIdField = DEFAULT_APP_ID_FIELD;
   const keys = tagKeys.length ? tagKeys : [DEFAULT_TAG_KEY];
   const loads = {} as Record<LookupKey, string>;
@@ -313,6 +325,7 @@ export function resolveConfig(tagKeys: string[], lookups: LookupSettings, catalo
     appIdField,
     tagKeys: keys,
     tagKeysRuntime,
+    hasAltIds,
     cloudTagKey: resolveCloudTagKey(keys[0], cloudTagKeyOverride),
     idMaxLength,
     sloIdFromColumn: !!lookups.slo.columns.appId,

@@ -12,7 +12,7 @@ import { DependencySummaryPanel, ChainShapeSummary, DirectDependencyRail } from 
 import { SeverityLegend } from "../components/SeverityLegend";
 import { useDependencyChain } from "../hooks/useDependencyChain";
 import { ActiveProblemLink } from "../components/SmartscapeViewMenu";
-import { appIdFromEntityTags } from "../queries/maturityQueries";
+import { appIdFromEntityTags, expandAppId } from "../queries/maturityQueries";
 
 import { APP_ID_FIELD, LOAD, APP_ID_LABEL } from "../settings/appSettings";
 const MAX_LEVELS = 8;
@@ -50,7 +50,7 @@ const ROOT_METRICS_QUERY = (serviceId: string) => `timeseries {
 // ServiceGoldenSignalsTable's critical/problem joins (no timeseries lookups).
 const SUMMARY_QUERY = (appId: string) => `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | filter ${APP_ID_FIELD} == lower("${appId}")
 | dedup id
 | fields id

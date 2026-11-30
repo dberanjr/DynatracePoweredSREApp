@@ -5,7 +5,7 @@ import { useDqlWithCache } from "../hooks/useDqlWithCache";
 import { RefreshOverlay } from "./RefreshOverlay";
 import { severityColor, severityLabel, severityRank, formatDurationUs } from "./dependencyUtils";
 import { openProblem } from "./SmartscapeViewMenu";
-import { appIdFromEntityTags } from "../queries/maturityQueries";
+import { appIdFromEntityTags, expandAppId } from "../queries/maturityQueries";
 
 import { APP_ID_FIELD, LOAD, APP_ID_LABEL } from "../settings/appSettings";
 export type SeverityFilterValue = "high" | "medium" | "low" | "none";
@@ -54,7 +54,7 @@ interface Props {
 //    down to one.
 const buildQuery = (appId: string) => `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID_FIELD}
+${expandAppId()}
 | filter ${APP_ID_FIELD} == lower("${appId}")
 | dedup id
 | fields id, entity.name, calls

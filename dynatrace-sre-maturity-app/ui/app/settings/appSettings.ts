@@ -83,13 +83,15 @@ export const LOOKUP_SETTINGS: LookupSettings = defaultLookupSettings();
 
 export { defaultLookupSettings, defaultCatalogSettings, defaultSourceSettings };
 /** Resolved config for the query layer. */
-export const SRE_CONFIG: SreConfig = resolveConfig(loaded.tagKeys, LOOKUP_SETTINGS, loaded.catalog, loaded.cloudTagKey, loaded.idMaxLength);
+export const SRE_CONFIG: SreConfig = resolveConfig(loaded.tagKeys, LOOKUP_SETTINGS, loaded.catalog, loaded.cloudTagKey, loaded.idMaxLength, false, loaded.source.idColumns.length > 0);
 /** Cloud resource / guardian tag key (e.g. ApplicationCI), case-sensitive. */
 export const APP_ID_CLOUD_TAG: string = SRE_CONFIG.cloudTagKey;
 /** True when the SLO lookup has an Application ID column (the workflow always writes one). */
 export const SLO_ID_FROM_COLUMN: boolean = SRE_CONFIG.sloIdFromColumn;
 /** Longest application ID the bulk queries accept. */
 export const APP_ID_MAX_LENGTH: number = loaded.idMaxLength;
+/** True when Settings list alternate identifier columns, so queries map alternate IDs to the primary one. */
+export const HAS_ALT_IDS: boolean = SRE_CONFIG.hasAltIds;
 /** The cloud tag override as saved (blank = the primary tag key). */
 export const CLOUD_TAG_OVERRIDE: string = loaded.cloudTagKey;
 

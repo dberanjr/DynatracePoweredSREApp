@@ -9,7 +9,7 @@ import { SkeletonKeyframes } from "../components/SkeletonBar";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
 import { useLiveCheckOverride, LiveCheckOverride } from "../hooks/useLiveCheckOverride";
 import { LevelId, LevelRecord } from "../components/checkStatus";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines } from "../queries/maturityQueries";
 
 import { SNAPSHOT_BUCKET, APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG } from "../settings/appSettings";
 interface Props {
@@ -41,7 +41,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     | limit 100000
     | filter lifetime[end] > asTimestamp(now()-2h)
     ${appIdFromEntityTags()}
-    | expand ${APP_ID_FIELD}
+    ${expandAppId()}
     // PaaS-injected hosts (ECS Fargate, EKS Fargate, etc.) never get a
     // monitoringMode value — PaaS OneAgent has no partial mode, it's always
     // full-stack or not present at all — so a null mode here still counts.
@@ -56,7 +56,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 | lookup [
     fetch dt.entity.service
     ${appIdFromEntityTags()}
-    | expand ${APP_ID_FIELD}
+    ${expandAppId()}
     | summarize serviceCount = count(), by:{${APP_ID_FIELD}}
   ], sourceField:${APP_ID_FIELD}, lookupField:${APP_ID_FIELD}, fields:{serviceCount}
 | fieldsRename services = serviceCount
@@ -134,7 +134,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
         | fieldsFlatten \`tags:gcp_labels\`, fields:{${APP_ID_CLOUD_TAG}}
       ]
     | filter isNotNull(${APP_ID_CLOUD_TAG})
-    | fieldsAdd ${APP_ID_FIELD} = lower(${APP_ID_CLOUD_TAG})
+    | fieldsAdd ${APP_ID_FIELD} = lower(${APP_ID_CLOUD_TAG})${canonNL()}
     | summarize cloudCount = count(), by:{${APP_ID_FIELD}}
   ], sourceField:${APP_ID_FIELD}, lookupField:${APP_ID_FIELD}, fields:{cloudCount}
 | fieldsRename cloudResources = cloudCount
@@ -143,7 +143,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 | lookup [
     fetch dt.entity.application, from:now()-1000d
     ${appIdFromEntityTags()}
-    | expand ${APP_ID_FIELD}
+    ${expandAppId()}
     | fieldsAdd rumActive = if(lifetime[end] > now()-7d, true, else: false)
     | summarize rumCount = countIf(rumActive == true), by:{${APP_ID_FIELD}}
   ], sourceField:${APP_ID_FIELD}, lookupField:${APP_ID_FIELD}, fields:{rumCount}
@@ -153,7 +153,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 | lookup [
     fetch dt.entity.synthetic_test
     ${appIdFromEntityTags()}
-    | expand ${APP_ID_FIELD}
+    ${expandAppId()}
     | summarize synCount = count(), by:{${APP_ID_FIELD}}
   ], sourceField:${APP_ID_FIELD}, lookupField:${APP_ID_FIELD}, fields:{synCount}
 | fieldsRename synthetics = synCount
@@ -229,7 +229,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 | lookup [
     fetch dt.entity.service
     ${appIdFromEntityTags()}
-    | expand ${APP_ID_FIELD}
+    ${expandAppId()}
     | summarize serviceCount = count(), by:{${APP_ID_FIELD}}
   ], sourceField:${APP_ID_FIELD}, lookupField:${APP_ID_FIELD}, fields:{serviceCount}
 | fieldsRename goldenSignalServices = serviceCount
@@ -375,7 +375,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     | filter event.kind == "WORKFLOW_EVENT"
     | filter event.type == "WORKFLOW_EXECUTION"
     | filter matchesValue(\`dt.automation_engine.workflow.title\`, "* Production Dynatrace Alerts")
-    | fieldsAdd wfAppId = lower(arrayFirst(splitString(\`dt.automation_engine.workflow.title\`, " ")))
+    | fieldsAdd wfAppId = lower(arrayFirst(splitString(\`dt.automation_engine.workflow.title\`, " ")))${canonNL("wfAppId")}
     | summarize itsmWorkflows = countDistinct(\`dt.automation_engine.workflow.id\`), by:{wfAppId}
   ], sourceField:${APP_ID_FIELD}, lookupField:wfAppId, fields:{itsmWorkflows}
 
@@ -504,12 +504,13 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     smartscapeNodes "AWS*"
     | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
     | filter isNotNull(${APP_ID_CLOUD_TAG})
+    ${cloudAppIdLines(APP_ID_CLOUD_TAG)}
     | summarize
         cloudTotal = count(),
         asgCount = countIf(type == "AWS_AUTOSCALING_AUTOSCALINGGROUP"),
         ecsScale = countIf(type == "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET"),
         ngCount = countIf(type == "AWS_EKS_NODEGROUP"),
-        by:{appId = lower(${APP_ID_CLOUD_TAG})}
+        by:{appId = cloudApp}
   ], sourceField:${APP_ID_FIELD}, lookupField:appId, fields:{cloudTotal, asgCount, ecsScale, ngCount}
 
 // Signal 3: Deployments (30d) — same CUSTOM_DEPLOYMENT source as the L3 CI/CD check
@@ -528,7 +529,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     fetch events, from:now()-30d
     | filter event.kind == "SDLC_EVENT"
     | filter event.type == "validation" and event.status == "finished"
-    | fieldsAdd appId = lower(splitString(splitString(dt.srg.tags, "\\"${APP_ID_CLOUD_TAG}\\":[\\"")[1], "\\"")[0])
+    | fieldsAdd appId = lower(splitString(splitString(dt.srg.tags, "\\"${APP_ID_CLOUD_TAG}\\":[\\"")[1], "\\"")[0])${canonNL("appId")}
     | filter isNotNull(appId)
     | fieldsAdd trig = coalesce(\`dt.automation_engine.workflow_execution.trigger.type\`, "Manual")
     | summarize

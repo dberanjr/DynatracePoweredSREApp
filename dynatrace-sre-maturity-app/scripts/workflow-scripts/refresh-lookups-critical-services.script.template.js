@@ -63,6 +63,14 @@ function smartscapeTagExprs() {
 
 function buildQuery(appIds) {
   const inFilter = 'in(appId, array(' + appIds.map(qt).join(',') + '))';
+  const alt = !!(CFG && CFG.hasAltIds);
+  // With alternate IDs a span's service may be tagged with any ID of the seed application; its alternates are in the catalog's alt_ids.
+  const spanFilter = alt
+    ? [
+        '| lookup [load "/lookups/dtsrepoweredapp/cmdb" | fields appId, alt_ids], sourceField:appId, lookupField:appId, fields:{seedAlts = alt_ids}',
+        '| filter arraySize(id_appIds) == 0 OR in(appId, id_appIds) OR (isNotNull(seedAlts) and arraySum(iCollectArray(if(in(id_appIds[], splitString(seedAlts, ",")), 1, else: 0))) > 0)',
+      ]
+    : ['| filter arraySize(id_appIds) == 0 OR in(appId, id_appIds)'];
   return [
     'load "' + SRC + '"',
     '| fieldsAdd appId = ' + SEED_ID,
@@ -77,11 +85,11 @@ function buildQuery(appIds) {
     '    on: { left[entity_name] == right[endpoint.name]}, fields:{id_3 = dt.smartscape.service}',
     '| fieldsAdd id_tags = entityAttr(toString(id_3),"tags",type:"dt.entity.service")',
     APP_ID_FROM_SPAN_SERVICE_TAGS,
-    '| filter arraySize(id_appIds) == 0 OR in(appId, id_appIds)',
+    ...spanFilter,
     '| join [',
     '      fetch dt.entity.service, from:' + WINDOW + ', to:now()',
     APP_ID_FROM_SERVICE_TAGS,
-    '      | expand appId',
+    '__EXPAND_APPID__',
     '      | filter ' + inFilter,
     '      | fieldsAdd e_join = concat(appId, "_", entity.name)',
     '    ],',
@@ -92,13 +100,14 @@ function buildQuery(appIds) {
     '      | fields name, id, tags, `tags:aws`, ' + TAG_KEYS_RT.map((k) => '`aws.tags.' + k + '`').join(', ') + ', custom_metadata, host.custom.metadata',
     APP_ID_FROM_TAG_MAP,
     '      | fieldsAdd appId = coalesce(' + smartscapeTagExprs().join(', ') + ', lower(smapMapped))',
+    '__CANON__(appId)',
     '      | filter ' + inFilter,
     '      | fieldsAdd e_join = concat(appId, "_", name)',
     '    ],',
     '    kind: leftOuter,',
     '    on: { left[e_join] == right[e_join]}, fields:{id_2 = id}',
     '| fieldsAdd id = coalesce(id_1,id_2,id_3)',
-    '| fieldsRemove e_join, id_1, id_2, id_3, id_tags, id_appIds',
+    '| fieldsRemove e_join, id_1, id_2, id_3, id_tags, id_appIds' + (alt ? ', seedAlts' : ''),
     '| summarize id = collectDistinct(id), by:{appId, entity_name, severity, business_impact}',
   ].join('\n');
 }

@@ -9,7 +9,7 @@ import { SparklineCard } from "../components/SparklineCard";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
 
 import { APP_ID_FIELD, APP_ID_TAG_KEY } from "../settings/appSettings";
-import { problemTagIdExpr } from "../queries/maturityQueries";
+import { problemTagIdExpr, canonNL } from "../queries/maturityQueries";
 interface Props {
   appId: string;
   timeframe: { from: string; to: string };
@@ -32,7 +32,7 @@ export const ProblemAnalyticsPage = ({ appId, timeframe }: Props) => {
 
   // Common filter — joins davis problems with the application ID tag
   const problemBase = `fetch dt.davis.problems, ${tf}
-| fieldsAdd appId = ${problemTagIdExpr()}
+| fieldsAdd appId = ${problemTagIdExpr()}${canonNL("appId")}
 | filter event.kind == "DAVIS_PROBLEM" and dt.davis.is_duplicate == false
 | filter lower(appId) == lower("${appId}")`;
 
@@ -103,7 +103,7 @@ export const ProblemAnalyticsPage = ({ appId, timeframe }: Props) => {
 | fieldsAdd dt.entity.service = if(startsWith(affected_entity_ids[0],"SERVICE"), affected_entity_ids[0])
 | fieldsAdd Service = entityName(dt.entity.service)
 | filter isNotNull(Service)
-| fieldsAdd appId = ${problemTagIdExpr()}
+| fieldsAdd appId = ${problemTagIdExpr()}${canonNL("appId")}
 | filter lower(appId) == lower("${appId}")
 | summarize Problems = count(), by:{Service}
 | sort Problems desc

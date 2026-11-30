@@ -19,13 +19,14 @@
 // APP_ID is the customer's application identifier field (entity tag key, DQL alias, ID column of app-managed
 // lookups). LOAD.<table> is `load "<their path>"` plus a rename of their columns to the names used below.
 // Lookup tables are at the fixed /lookups/dtsrepoweredapp/ location; the identifier defaults to appId.
-type SreConfigShape = { appIdField: string; tagKeys: string[]; tagKeysRuntime: boolean; cloudTagKey: string; idMaxLength: number; sloIdFromColumn: boolean; loads: Record<string, string>; paths: Record<string, string> };
+type SreConfigShape = { appIdField: string; tagKeys: string[]; tagKeysRuntime: boolean; hasAltIds: boolean; cloudTagKey: string; idMaxLength: number; sloIdFromColumn: boolean; loads: Record<string, string>; paths: Record<string, string> };
 const SRE_CONFIG = (globalThis as unknown as Record<string, SreConfigShape | undefined>)["__SRE_CONFIG__"];
 if (!SRE_CONFIG) throw new Error("maturityQueries: settings were not published before this module loaded (import settings/appSettings first).");
 export const APP_ID = SRE_CONFIG.appIdField;   // DQL alias of the resolved application ID: always "appId"
 /** Entity tag keys that carry the application ID; any one of them identifies the application. */
 export const TAG_KEYS = SRE_CONFIG.tagKeys;
 const TAG_KEYS_RUNTIME = SRE_CONFIG.tagKeysRuntime;
+const HAS_ALT_IDS = SRE_CONFIG.hasAltIds;
 export const LOAD = SRE_CONFIG.loads;
 export const CLOUD_TAG = SRE_CONFIG.cloudTagKey;
 export const ID_MAX = SRE_CONFIG.idMaxLength;
@@ -48,15 +49,58 @@ export const tagKeyHit = (arrayExpr: string): string => {
   return TAG_KEYS.length === 1 ? one(TAG_KEYS[0]) : `(${TAG_KEYS.map(one).join(" or ")})`;
 };
 
+// ── Alternate IDs ────────────────────────────────────────────────────────────────────────────────────────────────────
+// When Settings list several identifier columns, an entity may be tagged with any of an application's IDs. The catalog
+// workflow writes /lookups/dtsrepoweredapp/app_ids (alias_id -> appId, the primary), and these helpers map a tag-derived ID to the
+// primary one, so everything an application owns is counted under it. With a single identifier column they add nothing.
+
+/** DQL lines that replace the scalar ID in `field` by its primary ID when it is an alias (unchanged otherwise). */
+export const canonicalAppIdLines = (field = APP_ID): string => `| lookup [
+    ${LOAD.appIds}
+  ], sourceField:${field}, lookupField:alias_id, fields:{canonPrimary = appId}
+| fieldsAdd ${field} = coalesce(canonPrimary, ${field})
+| fieldsRemove canonPrimary`;
+
+/** canonicalAppIdLines when alternate IDs are configured, else nothing. A workflow decides at run time (marker). */
+export const canonScalar = (field = APP_ID): string => (TAG_KEYS_RUNTIME ? `__CANON__(${field})` : HAS_ALT_IDS ? canonicalAppIdLines(field) : "");
+
+const withCanon = (lines: string, field = APP_ID): string => [lines, canonScalar(field)].filter(Boolean).join("\n");
+
+/**
+ * `| expand appId` for the ID array that appIdFromEntityTags leaves, plus, with alternate IDs, the mapping to the primary ID and
+ * one row per entity and application (an entity tagged with two IDs of the same application must count once). `entityId` is the
+ * field that identifies the entity.
+ */
+export const expandAppId = (field = APP_ID, entityId = "id"): string =>
+  TAG_KEYS_RUNTIME ? "__EXPAND_APPID__" : HAS_ALT_IDS ? `| expand ${field}\n${canonicalAppIdLines(field)}\n| dedup ${entityId}, ${field}` : `| expand ${field}`;
+
+/** DQL lines adding `outField`, the lower-cased cloud-resource tag value mapped to its primary ID (a cloud tag may carry an alternate ID). */
+export const cloudAppIdLines = (tagField: string, outField = "cloudApp"): string => [`| fieldsAdd ${outField} = lower(toString(${tagField}))`, canonScalar(outField)].filter(Boolean).join("\n");
+
+/** DQL filter keeping the cloud resources whose tag value is the application `appIdExpr` (e.g. `lower("abc")`), or one of its alternate IDs. */
+export const cloudTagIsApp = (tagField: string, appIdExpr: string): string =>
+  HAS_ALT_IDS && !TAG_KEYS_RUNTIME
+    ? `${cloudAppIdLines(tagField, "cloudApp")}\n| filter cloudApp == ${appIdExpr}\n| fieldsRemove cloudApp`
+    : `| filter lower(toString(${tagField})) == ${appIdExpr}`;
+
+/** A newline plus canonScalar(field), or "" when there is nothing to add: for appending to the end of a query line. */
+export const canonNL = (field = APP_ID): string => {
+  const c = canonScalar(field);
+  return c ? "\n" + c : "";
+};
+
 /** DQL lines that put the application ID found under any tag key in `field` (an array of "key:value" tags) into `appId`. */
 export const parseAppIdFromTags = (field = "tags"): string => {
-  if (TAG_KEYS.length === 1) return `| parse ${field}, "'${TAG_KEYS[0]}:' LD:appId"`;
+  if (TAG_KEYS.length === 1) return withCanon(`| parse ${field}, "'${TAG_KEYS[0]}:' LD:appId"`, "appId");
   const names = TAG_KEYS.map((_, i) => `appIdTag${i}`);
-  return [
-    ...TAG_KEYS.map((k, i) => `| parse ${field}, "'${k}:' LD:${names[i]}"`),
-    `| fieldsAdd appId = coalesce(${names.join(", ")})`,
-    `| fieldsRemove ${names.join(", ")}`,
-  ].join("\n");
+  return withCanon(
+    [
+      ...TAG_KEYS.map((k, i) => `| parse ${field}, "'${k}:' LD:${names[i]}"`),
+      `| fieldsAdd appId = coalesce(${names.join(", ")})`,
+      `| fieldsRemove ${names.join(", ")}`,
+    ].join("\n"),
+    "appId"
+  );
 };
 
 // DQL expression: the application name in the first `Application:<Name>[::<ENV>]` tag of an array
@@ -148,11 +192,12 @@ export const problemTagIdExpr = (): string => {
 // Drop-in replacement for `| fieldsAdd appId = splitString(splitString(toString(entity_tags), ...))`
 // on dt.davis.problems. Leaves a single lower-case `appId`: the `${APP_ID}:` tag if present,
 // otherwise the code mapped from the problem's first `Application:` tag.
-export const appIdFromProblemTags = (): string => `| fieldsAdd appId = ${problemTagIdExpr()}
+export const appIdFromProblemTags = (): string =>
+  withCanon(`| fieldsAdd appId = ${problemTagIdExpr()}
 | fieldsAdd appIdName = ${applicationNameExpr("entity_tags")}
 ${appIdMapLookup()}
 | fieldsAdd appId = coalesce(appId, lower(appIdMapped))
-| fieldsRemove appIdName, appIdMapped`;
+| fieldsRemove appIdName, appIdMapped`, "appId");
 
 export const CMDB_PATH = LOOKUP_PATHS["cmdb"];
 
@@ -194,7 +239,7 @@ export const nameWordsExpr = (nameExpr: string): string =>
  * IDs becomes several rows, one per ID, and a name with none stays as one row with a null.
  */
 export const appIdFromNameWords = (nameExpr: string, outField = `${APP_ID}`, prefix = "nameWord"): string => `| fieldsAdd ${prefix}s = ${nameWordsExpr(nameExpr)}
-| expand ${prefix}s
+| expand ${prefix}s${canonScalar(`${prefix}s`) ? "\n" + canonScalar(`${prefix}s`) : ""}
 | lookup [
     ${LOAD.cmdb}
     | fieldsAdd appId = lower(appId)
@@ -215,10 +260,21 @@ export const appIdFromWorkflowTitle = (outField = `${APP_ID}`, dedupe = true): s
 ${appIdMapLookup("wfName", "wfMapped")}
 ${appIdFromNameWords(WF_TITLE, "wfHit", "wfWords")}
 | fieldsAdd ${outField} = coalesce(wfHit, lower(wfMapped))
-| fieldsRemove wfWord, wfName, wfMapped, wfHit`;
+| fieldsRemove wfWord, wfName, wfMapped, wfHit${canonScalar(outField) ? "\n" + canonScalar(outField) : ""}`;
 
 /** The same for ONE known application: keeps every event row (no expansion), leaving `outField` = the ID or null. */
-export const appIdForWorkflowTitle = (appId: string, outField = "wfCode"): string => `| fieldsAdd wfWord = lower(arrayFirst(splitString(${WF_TITLE}, " ")))
+export const appIdForWorkflowTitle = (appId: string, outField = "wfCode"): string =>
+  HAS_ALT_IDS && !TAG_KEYS_RUNTIME
+    ? // With alternate IDs a title may name any of them, so find the application's workflows through the all-applications rule
+      // (one row per workflow) and join them back to the events.
+      `| lookup [
+    fetch dt.system.events, from:now()-30d
+    | filter event.provider == "AUTOMATION_ENGINE" and event.kind == "WORKFLOW_EVENT" and event.type == "WORKFLOW_EXECUTION"
+    ${appIdFromWorkflowTitle("wfOne")}
+    | filter wfOne == lower("${appId}")
+    | summarize wfOne = takeFirst(wfOne), by:{wfJoinId = ${WF_ID}}
+  ], sourceField:${WF_ID}, lookupField:wfJoinId, fields:{${outField} = wfOne}`
+    : `| fieldsAdd wfWord = lower(arrayFirst(splitString(${WF_TITLE}, " ")))
 | fieldsAdd wfName = lower(arrayFirst(splitString(wfWord, "_")))
 ${appIdMapLookup("wfName", "wfMapped")}
 | fieldsAdd ${outField} = if(in(lower("${appId}"), ${nameWordsExpr(WF_TITLE)}), lower("${appId}"), else: lower(wfMapped))
@@ -232,7 +288,7 @@ ${appIdMapLookup("wfName", "wfMapped")}
 // Mirrors l1Query in ScorecardsPage.tsx; keep the two in sync.
 export const BULK_L1_QUERY = `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID}
+${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize serviceCount = count(), by:{${APP_ID}}
 | lookup [
@@ -240,7 +296,7 @@ ${appIdFromEntityTags()}
     | limit 100000
     | filter lifetime[end] > asTimestamp(now()-2h)
     ${appIdFromEntityTags()}
-    | expand ${APP_ID}
+    ${expandAppId()}
     // PaaS-injected hosts (ECS Fargate, EKS Fargate, etc.) never get a
     // monitoringMode value — PaaS OneAgent has no partial mode, it's always
     // full-stack or not present at all — so a null mode here still counts.
@@ -252,7 +308,7 @@ ${appIdFromEntityTags()}
 | lookup [
     fetch dt.entity.cloud_application
     ${appIdFromEntityTags()}
-    | expand ${APP_ID}
+    ${expandAppId()}
     | summarize k8sCount = count(), by:{${APP_ID}}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sCount}
 | lookup [
@@ -297,20 +353,20 @@ ${appIdFromEntityTags()}
         | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_TAG}}
       ]
     | filter isNotNull(${CLOUD_TAG})
-    | fieldsAdd ${APP_ID} = lower(${CLOUD_TAG})
+    | fieldsAdd ${APP_ID} = lower(${CLOUD_TAG})${canonNL()}
     | summarize cloudCount = count(), by:{${APP_ID}}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{cloudCount}
 | lookup [
     fetch dt.entity.application, from:now()-1000d
     ${appIdFromEntityTags()}
-    | expand ${APP_ID}
+    ${expandAppId()}
     | fieldsAdd rumActive = if(lifetime[end] > now()-7d, true, else: false)
     | summarize rumCount = countIf(rumActive == true), by:{${APP_ID}}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{rumCount}
 | lookup [
     fetch dt.entity.synthetic_test
     ${appIdFromEntityTags()}
-    | expand ${APP_ID}
+    ${expandAppId()}
     | summarize synCount = count(), by:{${APP_ID}}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{synCount}
 | fieldsAdd
@@ -343,7 +399,7 @@ ${appIdFromEntityTags()}
 // Mirrors l2Query in ScorecardsPage.tsx; keep the two in sync.
 export const BULK_L2_QUERY = `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID}
+${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize serviceCount = count(), by:{${APP_ID}}
 | lookup [
@@ -398,7 +454,7 @@ ${hasTierLookup()}
 // tenant, and its result is merged into l3Score client-side, below.
 export const BULK_L3_QUERY = `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID}
+${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize svcCount = count(), by:{${APP_ID}}
 | lookup [
@@ -427,7 +483,7 @@ ${appIdFromEntityTags()}
     | filter event.provider == "AUTOMATION_ENGINE"
     | filter event.kind == "WORKFLOW_EVENT" and event.type == "WORKFLOW_EXECUTION"
     | filter matchesValue(\`dt.automation_engine.workflow.title\`, "* Production Dynatrace Alerts")
-    | fieldsAdd wfAppId = lower(arrayFirst(splitString(\`dt.automation_engine.workflow.title\`, " ")))
+    | fieldsAdd wfAppId = lower(arrayFirst(splitString(\`dt.automation_engine.workflow.title\`, " ")))${canonNL("wfAppId")}
     | summarize itsmWorkflows = countDistinct(\`dt.automation_engine.workflow.id\`), by:{wfAppId}
   ], sourceField:${APP_ID}, lookupField:wfAppId, fields:{itsmWorkflows}
 | fieldsAdd
@@ -458,7 +514,7 @@ ${appIdFromEntityTags()}
 // warn from fail on release impact, and never contributes to the score.
 export const BULK_L4_QUERY = `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID}
+${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize svcCount = count(), by:{${APP_ID}}
 | lookup [
@@ -474,16 +530,17 @@ ${appIdFromEntityTags()}
     smartscapeNodes "AWS*"
     | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_TAG}}
     | filter isNotNull(${CLOUD_TAG})
+    ${cloudAppIdLines(CLOUD_TAG)}
     | summarize
         cloudTotal = count(),
         scaleTargets = countIf(matchesValue(type, "AWS_AUTOSCALING_AUTOSCALINGGROUP", "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "AWS_EKS_NODEGROUP")),
-        by:{appId = lower(${CLOUD_TAG})}
+        by:{appId = cloudApp}
   ], sourceField:${APP_ID}, lookupField:appId, fields:{cloudTotal, scaleTargets}
 | lookup [
     fetch events, from:now()-30d
     | filter event.kind == "SDLC_EVENT"
     | filter event.type == "validation" and event.status == "finished"
-    | fieldsAdd appId = lower(splitString(splitString(dt.srg.tags, "\\"${CLOUD_TAG}\\":[\\"")[1], "\\"")[0])
+    | fieldsAdd appId = lower(splitString(splitString(dt.srg.tags, "\\"${CLOUD_TAG}\\":[\\"")[1], "\\"")[0])${canonNL("appId")}
     | filter isNotNull(appId)
     | fieldsAdd trig = coalesce(\`dt.automation_engine.workflow_execution.trigger.type\`, "Manual")
     | summarize srgEventTriggered = countIf(trig != "Schedule" and trig != "Manual"), by:{appId}
@@ -687,7 +744,7 @@ export const readinessAppQueries = (appId: string) => {
   return {
     resolution: `fetch dt.entity.service
 ${appIdFromEntityTags()}
-| expand ${APP_ID}
+${expandAppId()}
 | filter ${APP_ID} == "${a}"
 | summarize total = countDistinct(id)
 | fieldsAdd kind = "services"
@@ -696,7 +753,7 @@ ${appIdFromEntityTags()}
     | limit 100000
     | filter lifetime[end] > asTimestamp(now()-2h)
     ${appIdFromEntityTags()}
-    | expand ${APP_ID}
+    ${expandAppId()}
     | filter ${APP_ID} == "${a}"
     | summarize total = countDistinct(id)
     | fieldsAdd kind = "hosts"
@@ -729,20 +786,20 @@ ${appIdFromEntityTags()}
     smartscapeNodes "GCP*"
     | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_TAG}}
   ]
-| filter lower(toString(${CLOUD_TAG})) == "${a}"
+${cloudTagIsApp(CLOUD_TAG, `"${a}"`)}
 | summarize total = count()`,
 
     rumSynthetic: `fetch dt.entity.application, from:now()-1000d
 | filter lifetime[end] > now()-7d
 ${appIdFromEntityTags()}
-| expand ${APP_ID}
+${expandAppId()}
 | filter ${APP_ID} == "${a}"
 | summarize total = countDistinct(id)
 | fieldsAdd kind = "RUM apps"
 | append [
     fetch dt.entity.synthetic_test
     ${appIdFromEntityTags()}
-    | expand ${APP_ID}
+    ${expandAppId()}
     | filter ${APP_ID} == "${a}"
     | summarize total = countDistinct(id)
     | fieldsAdd kind = "synthetic tests"
@@ -759,7 +816,7 @@ ${appIdFromEntityTags()}
 
     srgEvents: `fetch events, from:now()-30d
 | filter event.kind == "SDLC_EVENT" and event.type == "validation" and event.status == "finished"
-| fieldsAdd srgAppId = lower(splitString(splitString(dt.srg.tags, "\\"${CLOUD_TAG}\\":[\\"")[1], "\\"")[0])
+| fieldsAdd srgAppId = lower(splitString(splitString(dt.srg.tags, "\\"${CLOUD_TAG}\\":[\\"")[1], "\\"")[0])${canonNL("srgAppId")}
 | filter srgAppId == "${a}"
 | summarize total = count()`,
 

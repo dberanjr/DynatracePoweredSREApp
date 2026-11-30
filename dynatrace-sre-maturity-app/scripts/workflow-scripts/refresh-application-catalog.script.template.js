@@ -20,10 +20,15 @@ __RUNTIME_CONFIG__
 //   logs      those tagged services or hosts wrote logs (last 2 hours, a 1-in-100 sample)
 //   metrics   those tagged services reported request counts, or hosts CPU (last 2 hours)
 //   events    events that carry the ID as an attribute named after a tag key (last 24 hours)
+// Alternate IDs: when Settings list more than one identifier column, a source row has one PRIMARY ID (the column chosen as
+// Application ID) and alternates. The catalog row is keyed by the primary ID, `alt_ids` lists the alternates, the data counts add up
+// over all of the row's IDs, and /lookups/dtsrepoweredapp/app_ids (alias_id -> appId) tells the app's queries to count data tagged
+// with an alternate ID under the primary one. The row is kept if any of its IDs qualifies.
 // Logs, metrics and traces rarely carry the tag themselves; they belong to an application through the entities that wrote them.
 // The catalog gets one count column per kind, so the app can show where an application's data is.
 
 const DST          = '__DEST_PATH__';
+const ALIAS_PATH   = '__ALIAS_PATH__';
 // Settings field key -> the catalog column it fills (generated from LOOKUP_DEFS.cmdb). The first entry is the application ID.
 const FIELD_TO_OUT = __FIELD_TO_OUT__;
 const D            = '^';                 // field delimiter; stripped from values below so it can never occur in one
@@ -169,62 +174,86 @@ export default async function () {
     '| summarize n = count(), by:{appId}',
   ].join('\n'), 50000));
   const eventsByApp = new Map((eventRows || []).map((r) => [String(r.appId).toLowerCase(), Number(r.n) || 0]));
-  const countIn = (app, set) => (set ? [...(entitiesByApp.get(app) || [])].filter((id) => set.has(id)).length : 0);
   const available = { entities: !!entityRows, logs: !!loggedIds && !!entityRows, metrics: !!metricIds && !!entityRows, events: !!eventRows };
   if (Object.keys(signalErrors).length) console.log('Data-presence signals left out of the test: ' + JSON.stringify(signalErrors));
   if (!Object.values(available).some(Boolean)) {
     throw new Error('None of the data-presence queries worked (' + JSON.stringify(signalErrors) + '); keeping the existing ' + DST + '.');
   }
-  const dataFor = (app) => ({
-    nodes: nodesById.get(app) || 0,
-    entities: available.entities ? (entitiesByApp.get(app) || new Set()).size : 0,
-    logs: available.logs ? countIn(app, loggedIds) : 0,
-    metrics: available.metrics ? countIn(app, metricIds) : 0,
-    events: available.events ? eventsByApp.get(app) || 0 : 0,
-  });
+  // Data found for a set of identifiers of ONE application (the primary and its alternates); entities are counted once.
+  const dataFor = (ids) => {
+    const entityIds = new Set(ids.flatMap((id) => [...(entitiesByApp.get(id) || [])]));
+    const among = (set) => (set ? [...entityIds].filter((e) => set.has(e)).length : 0);
+    return {
+      nodes: ids.reduce((n, id) => n + (nodesById.get(id) || 0), 0),
+      entities: available.entities ? entityIds.size : 0,
+      logs: available.logs ? among(loggedIds) : 0,
+      metrics: available.metrics ? among(metricIds) : 0,
+      events: available.events ? ids.reduce((n, id) => n + (eventsByApp.get(id) || 0), 0) : 0,
+    };
+  };
   const hasOtherData = (d) => d.entities > 0 || d.logs > 0 || d.metrics > 0 || d.events > 0;
   const DATA_COLUMNS = ['nodes', 'entities', 'logs', 'metrics', 'events'];
-  // Which source column the ID came from, and all the identifiers of the same source row (comma separated).
-  const ID_META_COLUMNS = ['id_column', 'all_ids'];
+  // The other identifiers of the same application (comma separated, a space when there are none).
+  const ID_META_COLUMNS = ['alt_ids'];
 
   // 2. The source table, normalised to the app's columns and kept where its application ID is on a Smartscape node and has other data.
   const source = await runDql('load "' + SRC + '"\n| limit 50000', 50000);
-  const seen = new Set();
-  const lines = [];
-  let duplicates = 0;
-  let noSmartscape = 0;
-  let noOtherData = 0;
-  for (const r of source) {
-    // Every identifier of this source row, in column order, without repeats. Each one that is on a Smartscape node and has other
-    // data becomes a row of its own, because entities may be tagged with any of them.
+  // Pass 1: the identifiers of every source row, in column order; a row's first non-empty value is its primary ID.
+  const rowsIds = source.map((r) => {
     const ids = [];
     for (const column of idColumns) {
       const raw = r[column];
       const id = String(raw === undefined || raw === null ? '' : raw).trim().toLowerCase();
-      if (id && !ids.some((x) => x.id === id)) ids.push({ id, column });
+      if (id && !ids.includes(id)) ids.push(id);
     }
-    const allIds = ids.map((x) => x.id).join(',');
-    for (const { id, column } of ids) {
-      if (!nodesById.has(id)) { noSmartscape++; continue; }
-      if (seen.has(id)) { duplicates++; continue; }   // one row per identifier
-      const data = dataFor(id);
-      if (!hasOtherData(data)) { noOtherData++; continue; }
-      seen.add(id);
-      const cells = OUT_COLUMNS.map((c) => {
-        if (c === ID_OUT) return id;
-        const from = sourceColumnFor(c);
-        return clean(from ? r[from] : '');
-      });
-      lines.push([...cells.map(clean), clean(column), clean(allIds), ...DATA_COLUMNS.map((c) => String(data[c]))].join(D));
-    }
-  }
+    return ids;
+  });
+  const primaries = new Set(rowsIds.filter((ids) => ids.length).map((ids) => ids[0]));
+  const claimed = new Set();     // identifiers already given to an earlier row (the first row wins)
+  const lines = [];
+  const aliasRows = [];
+  let duplicates = 0;
+  let noSmartscape = 0;
+  let noOtherData = 0;
+  source.forEach((r, index) => {
+    const ids = rowsIds[index];
+    if (!ids.length) return;
+    const primary = ids[0];
+    if (claimed.has(primary)) { duplicates++; return; }
+    // Alternates must not shadow another application's primary ID, nor an ID an earlier row already owns.
+    const alts = ids.slice(1).filter((id) => !primaries.has(id) && !claimed.has(id));
+    const mine = [primary, ...alts];
+    const data = dataFor(mine);
+    if (!(data.nodes > 0)) { noSmartscape++; return; }
+    if (!hasOtherData(data)) { noOtherData++; return; }
+    mine.forEach((id) => claimed.add(id));
+    const cells = OUT_COLUMNS.map((c) => {
+      if (c === ID_OUT) return primary;
+      const from = sourceColumnFor(c);
+      return clean(from ? r[from] : '');
+    });
+    lines.push([...cells.map(clean), clean(alts.join(',')), ...DATA_COLUMNS.map((c) => String(data[c]))].join(D));
+    for (const alt of alts) aliasRows.push(alt + D + primary);
+  });
   lines.sort();
+  aliasRows.sort();
 
   // A 0-row lookup exposes no columns, which breaks every query that loads it. If nothing is active (for example
   // the Smartscape query returned nothing), stop and keep the previous table rather than empty it.
   if (lines.length === 0) {
     throw new Error('No source application ID is on a Smartscape node and has other data (' + active.length + ' IDs on nodes, ' + source.length + ' source rows, signals unavailable: ' + JSON.stringify(signalErrors) + '); keeping the existing ' + DST + '.');
   }
+
+  // 3a. The alias table: alternate ID -> primary ID. Always written (a placeholder row when there are no alternates) so that the
+  //     queries that read it never fail on a missing table.
+  await uploadLookup({
+    filePath: ALIAS_PATH,
+    displayName: 'Application ID aliases',
+    description: 'Alternate identifier -> primary identifier of an application, written by the "DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb" workflow. Queries use it to count data tagged with an alternate ID under the primary one.',
+    lookupField: 'alias_id',
+    skippedRecords: 1,
+    parsePattern: "LD:alias_id '^' LD:appId",
+  }, 'alias_id^appId\n' + (aliasRows.length ? aliasRows : ['__none__' + D + '__none__']).join('\n') + '\n', 'app_ids');
 
   // 3. Publish the catalog. The header line is dropped on parse (it cannot match the pattern), so skippedRecords is 0.
   const header = [...OUT_COLUMNS, ...ID_META_COLUMNS, ...DATA_COLUMNS].join(D);
@@ -233,19 +262,20 @@ export default async function () {
     filePath: DST,
     displayName: 'Application catalog (applications with data only)',
     // The upload API rejects descriptions over 500 characters.
-    description: 'Applications of ' + SRC + ' that are on a Smartscape node and have other data in Grail, columns normalised for the SRE app. Built by the "DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb" workflow. id_column / all_ids: the source column of this ID and every ID of the source row. nodes, entities, logs, metrics, events: data found per kind.',
+    description: 'Applications of ' + SRC + ' that are on a Smartscape node and have other data in Grail, columns normalised for the SRE app. Built by the "DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb" workflow. alt_ids: the other identifiers of the application (see /lookups/dtsrepoweredapp/app_ids). nodes, entities, logs, metrics, events: data found per kind.',
     lookupField: ID_OUT,
     parsePattern: [...OUT_COLUMNS, ...ID_META_COLUMNS, ...DATA_COLUMNS].map((c) => (DATA_COLUMNS.includes(c) ? 'INT:' + c : 'LD:' + c)).join(" '^' "),
   }, content, 'cmdb');
 
-  console.log('Catalog written: ' + lines.length + ' catalog rows from ' + source.length + ' source rows (identifier columns: ' + idColumns.join(', ') + '); IDs not on Smartscape ' + noSmartscape + ', with no other data ' + noOtherData + '; signals used ' + Object.keys(available).filter((k) => available[k]).join(', '));
+  console.log('Catalog written: ' + lines.length + ' catalog rows from ' + source.length + ' source rows (identifier columns: ' + idColumns.join(', ') + '); aliases ' + aliasRows.length + ', rows not on Smartscape ' + noSmartscape + ', with no other data ' + noOtherData + '; signals used ' + Object.keys(available).filter((k) => available[k]).join(', '));
   return {
     sourceRows: source.length,
     activeIdsInTenant: active.length,
     kept: lines.length,
     identifierColumns: idColumns,
-    idsNotOnSmartscape: noSmartscape,
-    idsWithNoOtherData: noOtherData,
+    aliasesWritten: aliasRows.length,
+    rowsNotOnSmartscape: noSmartscape,
+    rowsWithNoOtherData: noOtherData,
     duplicatesSkipped: duplicates,
     signalsUsed: Object.keys(available).filter((k) => available[k]),
     signalErrors,
