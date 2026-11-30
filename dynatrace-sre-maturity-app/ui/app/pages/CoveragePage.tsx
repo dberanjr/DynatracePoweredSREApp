@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useId, useMemo, useState } from "react";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Heading, Paragraph } from "@dynatrace/strato-components/typography";
 import { useDql } from "../hooks/useDql";
@@ -122,6 +122,136 @@ const Section = ({ title, meta, children }: { title: string; meta?: string; chil
   </div>
 );
 
+// ── Filtering and sorting of the application table ─────────────────────────────────────────────────────────────────
+type SortKey = "code" | "name" | "tier" | "found" | (typeof SIGNALS)[number]["key"];
+interface SortState {
+  key: SortKey;
+  dir: "asc" | "desc";
+}
+
+/** A column header that sorts the table when clicked, and stays at the top of the scrolling table. */
+function SortHeader({
+  label,
+  sortKey,
+  sort,
+  onSort,
+  center,
+  title,
+}: {
+  label: string;
+  sortKey: SortKey;
+  sort: SortState | null;
+  onSort: (key: SortKey) => void;
+  center?: boolean;
+  title?: string;
+}) {
+  const active = sort?.key === sortKey;
+  return (
+    <th
+      aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
+      title={title}
+      style={{ ...tableHeadCellStyle, textAlign: center ? "center" : "left", position: "sticky", top: 0, zIndex: 2, background: "var(--panel, #F7F8FA)", boxShadow: "0 1px 0 var(--line, #E3E6EB)" }}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        style={{ all: "unset", cursor: "pointer", font: "inherit", letterSpacing: "inherit", textTransform: "inherit", color: active ? INK.text : "inherit" }}
+      >
+        {label}
+        <span aria-hidden="true" style={{ marginLeft: 4, opacity: active ? 1 : 0.35 }}>
+          {active ? (sort.dir === "asc" ? "▲" : "▼") : "↕"}
+        </span>
+      </button>
+    </th>
+  );
+}
+
+/** Sorted distinct non-empty values, for the filters' suggestions. */
+const distinctValues = (values: string[]): string[] => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+/** A value matches when it contains ANY of the terms (partial, ignoring case); no terms matches everything. */
+const matchesAny = (value: string, terms: string[]): boolean => {
+  if (terms.length === 0) return true;
+  const v = value.toLowerCase();
+  return terms.some((term) => v.includes(term.toLowerCase()));
+};
+
+/**
+ * Multi-select filter by partial match. Type a term and press Enter or comma to add it as a chip (picking a suggestion adds it too);
+ * a row passes when its value contains any chip, and the text being typed counts as a chip while you type.
+ */
+function TermFilter({
+  label,
+  terms,
+  onTerms,
+  text,
+  onText,
+  suggestions,
+}: {
+  label: string;
+  terms: string[];
+  onTerms: (next: string[]) => void;
+  text: string;
+  onText: (next: string) => void;
+  suggestions: string[];
+}) {
+  const listId = useId();
+  const commit = (raw: string) => {
+    const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length === 0) return;
+    onTerms([...new Set([...terms, ...parts])]);
+    onText("");
+  };
+  return (
+    <div style={{ flex: "1 1 220px", minWidth: 200 }}>
+      <div style={{ fontSize: 11, fontWeight: 700, color: INK.muted, marginBottom: 3 }}>{label}</div>
+      <div
+        style={{ display: "flex", flexWrap: "wrap", gap: 4, alignItems: "center", padding: "4px 6px", minHeight: 32, borderRadius: 6, border: "1px solid var(--line, #E3E6EB)", background: "var(--surface, transparent)" }}
+      >
+        {terms.map((term) => (
+          <span key={term} style={{ ...chipStyle, display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {term}
+            <button
+              type="button"
+              aria-label={`Remove ${term} from the ${label} filter`}
+              onClick={() => onTerms(terms.filter((x) => x !== term))}
+              style={{ all: "unset", cursor: "pointer", color: INK.muted, fontWeight: 700 }}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <input
+          aria-label={`${label} filter`}
+          list={listId}
+          value={text}
+          placeholder={terms.length ? "" : "contains… (Enter adds)"}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(e) => {
+            const picked = (e.nativeEvent as InputEvent).inputType === "insertReplacementText";   // a suggestion was chosen
+            if (picked) commit(e.target.value);
+            else onText(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === ",") {
+              e.preventDefault();
+              commit(text);
+            } else if (e.key === "Backspace" && !text && terms.length) onTerms(terms.slice(0, -1));
+          }}
+          onBlur={() => commit(text)}
+          style={{ flex: 1, minWidth: 90, border: "none", outline: "none", background: "transparent", color: "inherit", fontSize: 12, padding: "2px 0" }}
+        />
+        <datalist id={listId}>
+          {suggestions.map((s) => (
+            <option key={s} value={s} />
+          ))}
+        </datalist>
+      </div>
+    </div>
+  );
+}
+
 export const CoveragePage = () => {
   const cmdb = useDql({ query: CMDB_QUERY });
   const services = useSource(SERVICES_QUERY);
@@ -141,6 +271,15 @@ export const CoveragePage = () => {
     () => ({ services, hosts, slos, guardians, dashboards, critical, workflows }),
     [services, hosts, slos, guardians, dashboards, critical, workflows]
   );
+
+  const [idTerms, setIdTerms] = useState<string[]>([]);
+  const [nameTerms, setNameTerms] = useState<string[]>([]);
+  const [tierTerms, setTierTerms] = useState<string[]>([]);
+  const [idText, setIdText] = useState("");
+  const [nameText, setNameText] = useState("");
+  const [tierText, setTierText] = useState("");
+  // null = the default order (least ready first)
+  const [sort, setSort] = useState<SortState | null>(null);
 
   const apps = useMemo(() => {
     const rows = (cmdb.data?.records ?? []).map((rec) => {
@@ -193,6 +332,38 @@ export const CoveragePage = () => {
     [mapRowsSrc.data, cmdbKeys]
   );
 
+  const withPending = (terms: string[], text: string) => (text.trim() ? [...terms, text.trim()] : terms);
+  const shownApps = useMemo(() => {
+    const idF = withPending(idTerms, idText);
+    const nameF = withPending(nameTerms, nameText);
+    const tierF = withPending(tierTerms, tierText);
+    const rows = apps.filter((a) => matchesAny(a.code, idF) && matchesAny(a.name, nameF) && matchesAny(a.tier, tierF));
+    if (!sort) return rows;
+    const sign = sort.dir === "asc" ? 1 : -1;
+    const value = (a: (typeof apps)[number]): string | number =>
+      sort.key === "code" ? a.code : sort.key === "name" ? a.name : sort.key === "tier" ? a.tier : sort.key === "found" ? a.found : sources[sort.key].map.get(a.key)?.n ?? 0;
+    return [...rows].sort((a, b) => {
+      const x = value(a);
+      const y = value(b);
+      const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: "base" });
+      return sign * c || a.key.localeCompare(b.key, undefined, { numeric: true });
+    });
+  }, [apps, sources, sort, idTerms, nameTerms, tierTerms, idText, nameText, tierText]);
+  const idSuggestions = useMemo(() => distinctValues(apps.map((a) => a.code)), [apps]);
+  const nameSuggestions = useMemo(() => distinctValues(apps.map((a) => a.name)), [apps]);
+  const tierSuggestions = useMemo(() => distinctValues(apps.map((a) => a.tier)), [apps]);
+  const filtering = idTerms.length + nameTerms.length + tierTerms.length > 0 || !!(idText.trim() || nameText.trim() || tierText.trim());
+  const clearFilters = () => {
+    setIdTerms([]);
+    setNameTerms([]);
+    setTierTerms([]);
+    setIdText("");
+    setNameText("");
+    setTierText("");
+  };
+  const toggleSort = (key: SortKey) =>
+    setSort((prev) => (prev && prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "code" || key === "name" || key === "tier" ? "asc" : "desc" }));
+
   const taggedApps = apps.filter((a) => (sources.services.map.get(a.key)?.n ?? 0) > 0).length;
   const failed = SIGNALS.filter((s) => sources[s.key].error);
   const loading = cmdb.isLoading;
@@ -244,30 +415,44 @@ export const CoveragePage = () => {
             <Paragraph>Loading…</Paragraph>
           </div>
         ) : (
-          <div style={{ overflowX: "auto" }}>
+          <>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", padding: "10px 13px", borderBottom: "1px solid var(--line, #E3E6EB)" }}>
+              <TermFilter label={APP_ID_LABEL} terms={idTerms} onTerms={setIdTerms} text={idText} onText={setIdText} suggestions={idSuggestions} />
+              <TermFilter label="Name" terms={nameTerms} onTerms={setNameTerms} text={nameText} onText={setNameText} suggestions={nameSuggestions} />
+              <TermFilter label="Tier" terms={tierTerms} onTerms={setTierTerms} text={tierText} onText={setTierText} suggestions={tierSuggestions} />
+              <div style={{ display: "flex", alignItems: "center", gap: 10, paddingBottom: 6, fontSize: 12, color: INK.muted }}>
+                <span>
+                  Showing <strong>{shownApps.length}</strong> of <strong>{apps.length}</strong>
+                </span>
+                {filtering && (
+                  <button type="button" onClick={clearFilters} style={{ all: "unset", cursor: "pointer", color: INK.text, fontWeight: 600, textDecoration: "underline" }}>
+                    Clear filters
+                  </button>
+                )}
+              </div>
+            </div>
+            <div style={{ overflow: "auto", maxHeight: "calc(100vh - 240px)", minHeight: 240 }}>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr style={tableHeadRowStyle}>
-                  <th style={tableHeadCellStyle}>{APP_ID_LABEL}</th>
-                  <th style={tableHeadCellStyle}>Name</th>
-                  <th style={tableHeadCellStyle}>Tier</th>
+                  <SortHeader label={APP_ID_LABEL} sortKey="code" sort={sort} onSort={toggleSort} />
+                  <SortHeader label="Name" sortKey="name" sort={sort} onSort={toggleSort} />
+                  <SortHeader label="Tier" sortKey="tier" sort={sort} onSort={toggleSort} />
                   {SIGNALS.map((s) => (
-                    <th key={s.key} style={{ ...tableHeadCellStyle, textAlign: "center" }} title={s.how}>
-                      {s.label}
-                    </th>
+                    <SortHeader key={s.key} label={s.label} sortKey={s.key} sort={sort} onSort={toggleSort} center title={s.how} />
                   ))}
-                  <th style={{ ...tableHeadCellStyle, textAlign: "center" }}>Found</th>
+                  <SortHeader label="Found" sortKey="found" sort={sort} onSort={toggleSort} center />
                 </tr>
               </thead>
               <tbody>
-                {apps.length === 0 && (
+                {shownApps.length === 0 && (
                   <tr>
                     <td colSpan={SIGNALS.length + 4} style={{ padding: 16, textAlign: "center", fontSize: 12, color: INK.muted }}>
-                      No active applications in the CMDB table.
+                      {apps.length === 0 ? "No active applications in the CMDB table." : "No application matches the filters."}
                     </td>
                   </tr>
                 )}
-                {apps.map((a) => (
+                {shownApps.map((a) => (
                   <tr key={a.key} style={{ borderTop: tableRowBorder }}>
                     <td style={{ ...tableCellStyle, fontWeight: 700 }}>
                       {a.code}
@@ -305,7 +490,8 @@ export const CoveragePage = () => {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
       </div>
 
