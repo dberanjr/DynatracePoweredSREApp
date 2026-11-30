@@ -54,14 +54,22 @@ type ProbeState = { phase: "running" } | { phase: "done"; outcomes: Record<strin
 type Scope = "environment" | "app";
 type Shown = Status | "idle" | "running" | "later";
 
+// A network-level failure (the browser could not reach the query service at all), as opposed to a query that ran and failed.
+const isTransient = (message: string): boolean => /failed to fetch|networkerror|network error|load failed|err_network|econnreset|timed out|temporarily/i.test(message);
+const MAX_RETRIES = 2;
+const STAGGER_MS = 150;
+
 // Runs one query and reports its outcomes upward. A component per probe keeps the hook count fixed; the run
 // number is appended as a comment so pressing Run again really re-executes the query.
+// The page can start two dozen of these at once, which now and then makes the browser drop a request ("Failed to fetch"),
+// so each probe starts a little after the previous one (`slot`) and retries a dropped request before reporting a failure.
 function ProbeRunner({
   stateKey,
   probe,
   query,
   interpret,
   runId,
+  slot = 0,
   onState,
 }: {
   stateKey: string;
@@ -69,18 +77,37 @@ function ProbeRunner({
   query: string;
   interpret: (records: Records) => Record<string, Outcome>;
   runId: number;
+  slot?: number;
   onState: (key: string, s: ProbeState) => void;
 }) {
-  const active = runId > 0;
-  const { data, error, isLoading } = useDql({ query: active ? `${query}\n// run ${runId}` : SKIP_QUERY });
+  const [started, setStarted] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const requested = runId > 0;
+  const active = requested && started;
+
+  // A new run starts over: wait for this probe's turn, with no retries used.
+  useEffect(() => {
+    setAttempt(0);
+    setStarted(false);
+    if (!requested) return;
+    const timer = setTimeout(() => setStarted(true), slot * STAGGER_MS);
+    return () => clearTimeout(timer);
+  }, [runId, requested, slot]);
+
+  const { data, error, isLoading } = useDql({ query: active ? `${query}\n// run ${runId}.${attempt}` : SKIP_QUERY });
 
   useEffect(() => {
-    if (!active) return;
-    if (isLoading) {
+    if (!requested) return;
+    if (!started || isLoading) {
       onState(stateKey, { phase: "running" });
       return;
     }
     if (error) {
+      if (isTransient(error.message) && attempt < MAX_RETRIES) {
+        onState(stateKey, { phase: "running" });
+        const timer = setTimeout(() => setAttempt((n) => n + 1), 800 * (attempt + 1));
+        return () => clearTimeout(timer);
+      }
       const outcome = outcomeFromError(probe, error.message);
       const outcomes: Record<string, Outcome> = {};
       for (const id of probe.produces) outcomes[id] = outcome;
@@ -96,16 +123,16 @@ function ProbeRunner({
         execMs: grail?.executionTimeMilliseconds,
       });
     }
-  }, [active, isLoading, error, data, probe, interpret, stateKey, onState]);
+  }, [requested, started, attempt, isLoading, error, data, probe, interpret, stateKey, onState]);
 
   return null;
 }
 
 // A runner for the per-application version of a probe.
-function AppRunner({ probe, appId, runId, onState }: { probe: ProbeDef; appId: string; runId: number; onState: (key: string, s: ProbeState) => void }) {
+function AppRunner({ probe, appId, runId, slot, onState }: { probe: ProbeDef; appId: string; runId: number; slot: number; onState: (key: string, s: ProbeState) => void }) {
   const query = useMemo(() => appQueryFor(probe.key, appId), [probe.key, appId]);
   const interpret = useCallback((rec: Records) => APP_INTERPRETERS[probe.key](rec, appId), [probe.key, appId]);
-  return <ProbeRunner stateKey={`app:${probe.key}`} probe={probe} query={query} interpret={interpret} runId={runId} onState={onState} />;
+  return <ProbeRunner stateKey={`app:${probe.key}`} probe={probe} query={query} interpret={interpret} runId={runId} slot={slot} onState={onState} />;
 }
 
 const STATUS_LABEL: Record<Shown, string> = {
@@ -237,11 +264,11 @@ export const ReadinessPage = ({ appId }: Props) => {
 
   return (
     <Flex flexDirection="column" gap={20} padding={16}>
-      {PROBES.map((p) => (
-        <ProbeRunner key={`env:${p.key}`} stateKey={p.key} probe={p} query={p.query} interpret={p.interpret} runId={estateRun} onState={onEstateState} />
+      {PROBES.map((p, i) => (
+        <ProbeRunner key={`env:${p.key}`} stateKey={p.key} probe={p} query={p.query} interpret={p.interpret} runId={estateRun} slot={i} onState={onEstateState} />
       ))}
       {appId &&
-        APP_PROBES.map((p) => <AppRunner key={`app:${p.key}:${appId}`} probe={p} appId={appId} runId={appRun} onState={onAppState} />)}
+        APP_PROBES.map((p, i) => <AppRunner key={`app:${p.key}:${appId}`} probe={p} appId={appId} runId={appRun} slot={PROBES.length + i} onState={onAppState} />)}
 
       <div>
         <Heading level={3} style={{ margin: "0 0 4px" }}>Data Readiness</Heading>
