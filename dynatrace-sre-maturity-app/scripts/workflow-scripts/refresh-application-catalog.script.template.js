@@ -45,6 +45,7 @@ const clean = (v) => {
 
 async function uploadLookup(meta, content, filename) {
   const full = { skippedRecords: 0, autoFlatten: true, timezone: 'UTC', locale: 'en_US', overwrite: true, ...meta };
+  if (full.description && full.description.length > 500) full.description = full.description.slice(0, 497) + '...';   // the API allows at most 500 characters
   const boundary = '----appcatalog' + Date.now() + Math.random().toString(36).slice(2);
   const body =
     '--' + boundary + '\r\n' +
@@ -231,7 +232,8 @@ export default async function () {
   await uploadLookup({
     filePath: DST,
     displayName: 'Application catalog (applications with data only)',
-    description: 'Rows of ' + SRC + ' whose application ID is on a Smartscape node (last ' + WINDOW.replace('now()-', '') + ') and has other data in Grail, with columns normalised to what the SRE app needs. Refreshed by the "DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb" workflow. id_column = the source column the ID came from; all_ids = every identifier of the same source row; nodes = Smartscape nodes; entities = tagged services and hosts; logs / metrics = those that wrote logs / reported metrics in the last ' + SIGNAL_WINDOW_HOURS + 'h; events = events carrying the ID (last ' + EVENT_WINDOW_HOURS + 'h).',
+    // The upload API rejects descriptions over 500 characters.
+    description: 'Applications of ' + SRC + ' that are on a Smartscape node and have other data in Grail, columns normalised for the SRE app. Built by the "DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb" workflow. id_column / all_ids: the source column of this ID and every ID of the source row. nodes, entities, logs, metrics, events: data found per kind.',
     lookupField: ID_OUT,
     parsePattern: [...OUT_COLUMNS, ...ID_META_COLUMNS, ...DATA_COLUMNS].map((c) => (DATA_COLUMNS.includes(c) ? 'INT:' + c : 'LD:' + c)).join(" '^' "),
   }, content, 'cmdb');
