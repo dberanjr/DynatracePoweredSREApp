@@ -196,6 +196,10 @@ workflow:
             try { columns = JSON.parse(cfg.text('sourceColumns') || '{}'); } catch (e) { throw new Error('sourceColumns in ' + APP_CONFIG_PATH + ' is not valid JSON. Save the Settings page again.'); }
             const idColumn = String(columns.appId || '').trim();
             if (!idColumn) throw new Error('No column is mapped to the application ID. Open Settings and map one under "Application catalog".');
+            // More columns of the source table that also hold an identifier of the application. Entities may be tagged with the value of any of them.
+            let extraIdColumns = [];
+            try { extraIdColumns = JSON.parse(cfg.text('sourceIdColumns') || '[]'); } catch (e) { throw new Error('sourceIdColumns in ' + APP_CONFIG_PATH + ' is not valid JSON. Save the Settings page again.'); }
+            const idColumns = Array.from(new Set([idColumn, ...(Array.isArray(extraIdColumns) ? extraIdColumns : []).map((c) => String(c).trim()).filter(Boolean)]));
             const WINDOW = 'now()-' + (/^\d+[hd]$/.test(cfg.text('activeWindow')) ? cfg.text('activeWindow') : '24h');
             const ID_MAX = cfg.idMaxLength;
             const PASS_THROUGH = cfg.text('passThrough').split(',').map((c) => c.trim()).filter(Boolean);
@@ -285,6 +289,8 @@ workflow:
             });
             const hasOtherData = (d) => d.entities > 0 || d.logs > 0 || d.metrics > 0 || d.events > 0;
             const DATA_COLUMNS = ['nodes', 'entities', 'logs', 'metrics', 'events'];
+            // Which source column the ID came from, and all the identifiers of the same source row (comma separated).
+            const ID_META_COLUMNS = ['id_column', 'all_ids'];
 
             // 2. The source table, normalised to the app's columns and kept where its application ID is on a Smartscape node and has other data.
             const source = await runDql('load "' + SRC + '"\n| limit 50000', 50000);
@@ -294,20 +300,28 @@ workflow:
             let noSmartscape = 0;
             let noOtherData = 0;
             for (const r of source) {
-              const raw = r[idColumn];
-              const id = String(raw === undefined || raw === null ? '' : raw).trim().toLowerCase();
-              if (!id) continue;
-              if (!nodesById.has(id)) { noSmartscape++; continue; }
-              if (seen.has(id)) { duplicates++; continue; }   // one row per application ID
-              const data = dataFor(id);
-              if (!hasOtherData(data)) { noOtherData++; continue; }
-              seen.add(id);
-              const cells = OUT_COLUMNS.map((c) => {
-                if (c === ID_OUT) return id;
-                const from = sourceColumnFor(c);
-                return clean(from ? r[from] : '');
-              });
-              lines.push([...cells.map(clean), ...DATA_COLUMNS.map((c) => String(data[c]))].join(D));
+              // Every identifier of this source row, in column order, without repeats. Each one that is on a Smartscape node and has other
+              // data becomes a row of its own, because entities may be tagged with any of them.
+              const ids = [];
+              for (const column of idColumns) {
+                const raw = r[column];
+                const id = String(raw === undefined || raw === null ? '' : raw).trim().toLowerCase();
+                if (id && !ids.some((x) => x.id === id)) ids.push({ id, column });
+              }
+              const allIds = ids.map((x) => x.id).join(',');
+              for (const { id, column } of ids) {
+                if (!nodesById.has(id)) { noSmartscape++; continue; }
+                if (seen.has(id)) { duplicates++; continue; }   // one row per identifier
+                const data = dataFor(id);
+                if (!hasOtherData(data)) { noOtherData++; continue; }
+                seen.add(id);
+                const cells = OUT_COLUMNS.map((c) => {
+                  if (c === ID_OUT) return id;
+                  const from = sourceColumnFor(c);
+                  return clean(from ? r[from] : '');
+                });
+                lines.push([...cells.map(clean), clean(column), clean(allIds), ...DATA_COLUMNS.map((c) => String(data[c]))].join(D));
+              }
             }
             lines.sort();
 
@@ -318,23 +332,24 @@ workflow:
             }
 
             // 3. Publish the catalog. The header line is dropped on parse (it cannot match the pattern), so skippedRecords is 0.
-            const header = [...OUT_COLUMNS, ...DATA_COLUMNS].join(D);
+            const header = [...OUT_COLUMNS, ...ID_META_COLUMNS, ...DATA_COLUMNS].join(D);
             const content = header + '\n' + lines.join('\n') + '\n';
             await uploadLookup({
               filePath: DST,
               displayName: 'Application catalog (applications with data only)',
-              description: 'Rows of ' + SRC + ' whose application ID is on a Smartscape node (last ' + WINDOW.replace('now()-', '') + ') and has other data in Grail, with columns normalised to what the SRE app needs. Refreshed by the "DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb" workflow. nodes = Smartscape nodes; entities = tagged services and hosts; logs / metrics = those that wrote logs / reported metrics in the last ' + SIGNAL_WINDOW_HOURS + 'h; events = events carrying the ID (last ' + EVENT_WINDOW_HOURS + 'h).',
+              description: 'Rows of ' + SRC + ' whose application ID is on a Smartscape node (last ' + WINDOW.replace('now()-', '') + ') and has other data in Grail, with columns normalised to what the SRE app needs. Refreshed by the "DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb" workflow. id_column = the source column the ID came from; all_ids = every identifier of the same source row; nodes = Smartscape nodes; entities = tagged services and hosts; logs / metrics = those that wrote logs / reported metrics in the last ' + SIGNAL_WINDOW_HOURS + 'h; events = events carrying the ID (last ' + EVENT_WINDOW_HOURS + 'h).',
               lookupField: ID_OUT,
-              parsePattern: [...OUT_COLUMNS, ...DATA_COLUMNS].map((c) => (DATA_COLUMNS.includes(c) ? 'INT:' + c : 'LD:' + c)).join(" '^' "),
+              parsePattern: [...OUT_COLUMNS, ...ID_META_COLUMNS, ...DATA_COLUMNS].map((c) => (DATA_COLUMNS.includes(c) ? 'INT:' + c : 'LD:' + c)).join(" '^' "),
             }, content, 'cmdb');
 
-            console.log('Catalog written: ' + lines.length + ' of ' + source.length + ' source rows kept; not on Smartscape ' + noSmartscape + ', no other data ' + noOtherData + '; signals used ' + Object.keys(available).filter((k) => available[k]).join(', '));
+            console.log('Catalog written: ' + lines.length + ' catalog rows from ' + source.length + ' source rows (identifier columns: ' + idColumns.join(', ') + '); IDs not on Smartscape ' + noSmartscape + ', with no other data ' + noOtherData + '; signals used ' + Object.keys(available).filter((k) => available[k]).join(', '));
             return {
               sourceRows: source.length,
               activeIdsInTenant: active.length,
               kept: lines.length,
-              removedNotOnSmartscape: noSmartscape,
-              removedNoOtherData: noOtherData,
+              identifierColumns: idColumns,
+              idsNotOnSmartscape: noSmartscape,
+              idsWithNoOtherData: noOtherData,
               duplicatesSkipped: duplicates,
               signalsUsed: Object.keys(available).filter((k) => available[k]),
               signalErrors,

@@ -32,6 +32,7 @@ import {
   normalizeIdMaxLength,
   DEFAULT_TIERS,
   MAX_EXTRA_FIELDS,
+  MAX_ID_COLUMNS,
   type CatalogSettings,
   type SourceSettings,
   type TierRule,
@@ -367,6 +368,43 @@ const SourceEditor = ({
       </div>
 
       <div style={{ marginTop: 14 }}>
+        <div style={{ fontWeight: 700, fontSize: 13 }}>Other columns that hold the {APP_ID_LABEL}</div>
+        <div style={{ fontSize: 12, color: muted, marginBottom: 6 }}>
+          If your table has several identifier columns for the same application (for example <code>app_number</code> and a second ID),
+          add them here. Entities may be tagged with the value of <strong>any</strong> of these columns, and each value that has data in
+          Grail becomes its own row of the catalog, with the same name and tier, so none of the data is missed. The column chosen above
+          is the first; the rest are listed here (up to {MAX_ID_COLUMNS - 1}).
+        </div>
+        {value.idColumns.map((c, i) => {
+          const dup = c.trim() !== "" && (c.trim() === (value.columns.appId ?? "").trim() || value.idColumns.findIndex((x) => x.trim() === c.trim()) !== i);
+          return (
+            <div key={i} style={{ display: "flex", gap: 8, marginBottom: 6, alignItems: "start" }}>
+              <div style={{ width: "100%" }}>
+                <ColumnInput
+                  label={`Additional ${APP_ID_LABEL} column ${i + 1}`}
+                  columns={columns}
+                  value={c}
+                  placeholder="your column"
+                  onChange={(v) => onChange({ ...value, idColumns: value.idColumns.map((x, j) => (j === i ? v : x)) })}
+                />
+                <ErrorText msg={validateColumn(c, false) ?? (dup ? "Already used as an identifier column." : null)} />
+              </div>
+              <button style={smallButton} onClick={() => onChange({ ...value, idColumns: value.idColumns.filter((_, j) => j !== i) })}>
+                Remove
+              </button>
+            </div>
+          );
+        })}
+        <button
+          style={{ ...smallButton, opacity: value.idColumns.length >= MAX_ID_COLUMNS - 1 ? 0.5 : 1 }}
+          disabled={value.idColumns.length >= MAX_ID_COLUMNS - 1}
+          onClick={() => onChange({ ...value, idColumns: [...value.idColumns, ""] })}
+        >
+          + Add identifier column
+        </button>
+      </div>
+
+      <div style={{ marginTop: 14 }}>
         <label htmlFor="source-window" style={{ fontSize: 12, fontWeight: 700 }}>An application counts as live if it was seen in the last</label>
         <input
           id="source-window"
@@ -407,6 +445,7 @@ export const SettingsPage = () => {
   const sourceValid =
     !validateSourcePath(source.path) &&
     /^\d+[hd]$/.test(source.window.trim()) &&
+    source.idColumns.every((c, i) => c.trim() && !validateColumn(c, false) && c.trim() !== (source.columns.appId ?? "").trim() && source.idColumns.findIndex((x) => x.trim() === c.trim()) === i) &&
     sourceFields.every(([f, d]) => !validateColumn(source.columns[f] ?? "", d.optional));
   const catalogValid =
     catalog.extras.every((e) => e.label.trim() && !validateColumn(e.column, false)) && catalog.tiers.every((t) => t.value.trim());
@@ -438,6 +477,7 @@ export const SettingsPage = () => {
         path: source.path.trim(),
         window: source.window.trim(),
         columns: Object.fromEntries(Object.entries(source.columns).map(([k, v]) => [k, v.trim()])),
+        idColumns: source.idColumns.map((c) => c.trim()).filter(Boolean),
       };
       const rows = settingsToRows({
         tagKeys,

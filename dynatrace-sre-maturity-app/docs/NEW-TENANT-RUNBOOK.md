@@ -91,11 +91,18 @@ applications never reach the picker or the leaderboard. The other kinds, each wr
 
 | Column | Meaning |
 |---|---|
+| `id_column` | the source column this ID came from |
+| `all_ids` | every identifier of the same source row, comma separated |
 | `nodes` | Smartscape nodes carrying the ID |
 | `entities` | services and hosts tagged with the ID (also resolved through the application name map) |
 | `logs` | of those, how many wrote logs in the last 2 hours (a 1-in-100 sample of logs) |
 | `metrics` | of those, how many reported service request counts or host CPU in the last 2 hours |
 | `events` | events carrying the ID as an attribute named after a tag key (last 24 hours) |
+
+**Several identifier columns.** When the source table has more than one ID column per application, every ID value that is on a
+Smartscape node and has other data becomes its own catalog row, with the same name, tier and owner, so none of the data is
+missed. An application whose entities are tagged with two different IDs therefore appears twice in the picker and the
+leaderboard, once per ID, each with the data tagged with that ID. If the table has several rows for the same ID, the first one wins.
 
 Logs, metrics and traces rarely carry the tag themselves, so they are attributed through the entities that wrote them. If one
 of these queries fails (for example an entity type the tenant does not have), that kind is left out of the test and noted in
@@ -108,6 +115,7 @@ What you tell it is entered **in the app, on the Settings page** (step 5), not i
 |---|---|---|
 | Your lookup table | Your source table | `/lookups/updated_utan_data` |
 | Your column, per catalog field | Which of your columns holds each catalog field (Application ID, name, tier, status, director, owner, support group); blank = you have none (written blank) | Application ID = `utan`, name = `SNOW_app_name`, tier = `top_tier` |
+| Other identifier columns | More columns of your table that also hold an ID of the application (up to 4). Entities may be tagged with the value of any of them | `bs_u_utan`, `sm_u_utan` (with `app_number` as the Application ID column) |
 | Extra fields | Extra columns copied as they are and shown in the profile banner | `Engineering_lead`, `portfolio` |
 | Live within | How recent "live" is | `24h` |
 | Entity tag keys (Settings > Application identifier) | Tags that carry the ID; also used to decide which applications are live | `utan, nm.kubernetes/utan` |

@@ -358,7 +358,14 @@ export interface SourceSettings {
   columns: Record<string, string>;
   /** How recent a Smartscape node must be for its application to count as live, e.g. "24h" or "7d". */
   window: string;
+  /**
+   * More columns of the customer's table that also hold an identifier of the application (columns.appId is the first). Entities
+   * may be tagged with the value of any of them; every ID that has data becomes a catalog row.
+   */
+  idColumns: string[];
 }
+
+export const MAX_ID_COLUMNS = 5;
 
 export interface SharedSettings {
   tagKeys: string[];
@@ -376,6 +383,7 @@ export const defaultSourceSettings = (): SourceSettings => ({
   path: "",
   columns: Object.fromEntries(Object.entries(LOOKUP_DEFS.cmdb.fields).map(([f, d]) => [f, d.canonical === APP_ID_TOKEN ? DEFAULT_APP_ID_FIELD : d.default])),
   window: DEFAULT_SOURCE_WINDOW,
+  idColumns: [],
 });
 
 const TAG_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_./-]*$/;
@@ -425,6 +433,7 @@ export function serializeSharedSettings(s: SharedSettings): Array<[string, strin
     ["companyLogoUrl", s.companyLogoUrl],
     ["sourcePath", s.source.path],
     ["sourceColumns", JSON.stringify(s.source.columns)],
+    ["sourceIdColumns", JSON.stringify(s.source.idColumns)],
     ["activeWindow", s.source.window],
     ["passThrough", s.catalog.extras.map((e) => e.column).join(",")],
     ["catalogDisplay", JSON.stringify({ labels: s.catalog.labels, extras: s.catalog.extras, tiers: s.catalog.tiers })],
@@ -449,6 +458,16 @@ export function parseSharedSettings(rows: Array<{ key?: unknown; value?: unknown
     for (const [f, d] of Object.entries(LOOKUP_DEFS.cmdb.fields as Record<string, LookupFieldDef>)) {
       const v = (cols as Record<string, unknown>)[f];
       if (typeof v === "string" && !validateColumn(v, d.optional)) source.columns[f] = v.trim();
+    }
+  }
+  const idCols = json("sourceIdColumns");
+  if (Array.isArray(idCols)) {
+    const seen = new Set<string>([source.columns.appId]);
+    for (const c of idCols) {
+      if (typeof c !== "string" || validateColumn(c, false) || seen.has(c.trim())) continue;
+      seen.add(c.trim());
+      source.idColumns.push(c.trim());
+      if (source.idColumns.length >= MAX_ID_COLUMNS) break;
     }
   }
   if (/^\d+[hd]$/.test(text("activeWindow"))) source.window = text("activeWindow");
