@@ -73,6 +73,9 @@ const TARGETS = [
     name: "application catalog",
     yaml: "workflows/refresh-application-catalog.workflow-template.yaml",
     template: "scripts/workflow-scripts/refresh-application-catalog.script.template.js",
+    placeholder: "__APP_ID_RESOLVER__",
+    // Resolves an entity's application ID from its tags, exactly as the app's queries do.
+    fill: () => `const APP_ID_FROM_ENTITY_TAGS = ${toTemplateLiteral(q.appIdFromEntityTags())};`,
     vars: () => ({
       __DEST_PATH__: pathOf("cmdb"),
       // Settings field key -> catalog column, in the order the catalog is written; the first is the application ID.

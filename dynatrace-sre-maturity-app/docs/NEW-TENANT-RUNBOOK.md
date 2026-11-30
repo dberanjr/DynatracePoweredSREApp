@@ -85,9 +85,21 @@ in the data (the NM tables use `^`). Not yet re-tested end to end for a fresh cu
 The standard workflow **DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb (application catalog from your AppId source table)**
 ([workflows/refresh-application-catalog.workflow-template.yaml](../workflows/refresh-application-catalog.workflow-template.yaml))
 reads your source table, **maps your columns onto the app's fixed catalog columns**, and writes
-`/lookups/dtsrepoweredapp/cmdb`. It keeps a row **only if its application ID has at least one live Smartscape node**
-in the tenant (tagged with the ID in the last 24 hours), so retired or never-instrumented applications never reach
-the picker or the leaderboard. It throws if it would keep zero rows, so a broken query never wipes the catalog.
+`/lookups/dtsrepoweredapp/cmdb`. It keeps a row **only if its application ID is on a Smartscape node (tagged with the ID
+within the "live within" window) and has data of at least one other kind in Grail**, so retired or never-instrumented
+applications never reach the picker or the leaderboard. The other kinds, each written to the catalog as a count column:
+
+| Column | Meaning |
+|---|---|
+| `nodes` | Smartscape nodes carrying the ID |
+| `entities` | services and hosts tagged with the ID (also resolved through the application name map) |
+| `logs` | of those, how many wrote logs in the last 2 hours (a 1-in-100 sample of logs) |
+| `metrics` | of those, how many reported service request counts or host CPU in the last 2 hours |
+| `events` | events carrying the ID as an attribute named after a tag key (last 24 hours) |
+
+Logs, metrics and traces rarely carry the tag themselves, so they are attributed through the entities that wrote them. If one
+of these queries fails (for example an entity type the tenant does not have), that kind is left out of the test and noted in
+the workflow log; if none works, or if no row would be kept, the run stops and the old catalog stays.
 
 What you tell it is entered **in the app, on the Settings page** (step 5), not in the workflow, and stored in
 `/lookups/dtsrepoweredapp/config`, which the workflow reads each time it runs:
