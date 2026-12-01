@@ -213,11 +213,12 @@ export default async function () {
   const lines = [];
   const aliasRows = [];
   let duplicates = 0;
+  let noId = 0;
   let noSmartscape = 0;
   let noOtherData = 0;
   source.forEach((r, index) => {
     const ids = rowsIds[index];
-    if (!ids.length) return;
+    if (!ids.length) { noId++; return; }
     const primary = ids[0];
     if (claimed.has(primary)) { duplicates++; return; }
     // Alternates must not shadow another application's primary ID, nor an ID an earlier row already owns.
@@ -267,7 +268,7 @@ export default async function () {
     parsePattern: [...OUT_COLUMNS, ...ID_META_COLUMNS, ...DATA_COLUMNS].map((c) => (DATA_COLUMNS.includes(c) ? 'INT:' + c : 'LD:' + c)).join(" '^' "),
   }, content, 'cmdb');
 
-  console.log('Catalog written: ' + lines.length + ' catalog rows from ' + source.length + ' source rows (identifier columns: ' + idColumns.join(', ') + '); aliases ' + aliasRows.length + ', rows not on Smartscape ' + noSmartscape + ', with no other data ' + noOtherData + '; signals used ' + Object.keys(available).filter((k) => available[k]).join(', '));
+  console.log('Catalog written: ' + lines.length + ' catalog rows from ' + source.length + ' source rows (identifier columns: ' + idColumns.join(', ') + '); aliases ' + aliasRows.length + ', rows not on Smartscape ' + noSmartscape + ', with no other data ' + noOtherData + ', duplicates skipped ' + duplicates + ', without any ID ' + noId + '; signals used ' + Object.keys(available).filter((k) => available[k]).join(', '));
   return {
     sourceRows: source.length,
     activeIdsInTenant: active.length,
@@ -277,6 +278,7 @@ export default async function () {
     rowsNotOnSmartscape: noSmartscape,
     rowsWithNoOtherData: noOtherData,
     duplicatesSkipped: duplicates,
+    rowsWithoutId: noId,
     signalsUsed: Object.keys(available).filter((k) => available[k]),
     signalErrors,
     bytes: content.length,

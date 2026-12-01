@@ -36,10 +36,10 @@ export interface Timeframe {
 }
 
 // Try loading from lookup table first.
-// All non-retired applications (In Production + Implementing), one row per
+// All active applications (not Retired, not FALSE), one row per
 // applicationci, carrying the human-readable application name, sorted A→Z.
 const APP_ID_LOOKUP_QUERY = `${LOAD.cmdb}
-| filter operational_status != "Retired"
+| filter not in(lower(operational_status), {"retired", "false"})
 | filter isNotNull(${APP_ID_FIELD})
 | summarize appName = takeFirst(name), by:{${APP_ID_FIELD}}
 | sort ${APP_ID_FIELD} asc
