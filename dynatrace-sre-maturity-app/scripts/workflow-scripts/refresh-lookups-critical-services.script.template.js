@@ -114,6 +114,7 @@ function buildQuery(appIds) {
 
 export default async function () {
   CFG = await loadAppConfig();
+  await ensureLookups(['app_map', 'app_ids', 'entity_severity', 'cmdb']);
   TAG_KEYS_RT = CFG.tagKeys;
   // 1. every appId present in the source list
   const appIdRows = await runDql(

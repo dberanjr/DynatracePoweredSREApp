@@ -76,6 +76,7 @@ async function readExisting() {
 
 export default async function () {
   CFG = await loadAppConfig();
+  await ensureLookups(['app_map', 'app_ids', 'cmdb']);
 
   // 1. do not overwrite a list the customer maintains
   const existing = await readExisting();

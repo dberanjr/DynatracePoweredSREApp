@@ -91,6 +91,7 @@ function toMap(records, scoreField, idKey) {
 
 export default async function () {
   const cfg = await loadAppConfig();
+  await ensureLookups(['app_map', 'app_ids', 'critical_services', 'cmdb', 'slo', 'slo_dashboards', 'guardians']);
   const Q = (key) => applyAppConfig(QUERIES[key], cfg);
 
   // TEMPORARILY DISABLED until the snapshot bucket exists (scripts/setup-snapshot-bucket.mjs): without it events land in the default bizevents bucket, which the app's trend chart does not read yet.

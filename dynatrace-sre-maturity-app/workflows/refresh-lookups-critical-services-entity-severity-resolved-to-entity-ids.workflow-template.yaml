@@ -115,6 +115,66 @@ workflow:
             return map;
           }
 
+          // ── Lookup tables the queries load ────────────────────────────────────────────────────────────────────────────────────────
+          // A query that loads a table which does not exist fails with UNKNOWN_TABULAR_FILE, and an empty table has no columns. ensureLookups
+          // is called at the start of a workflow with the tables it loads:
+          //   - app_map, app_ids, entity_severity, critical_services: created with one "__none__" placeholder row when missing (the app and the
+          //     workflows ignore it). A table that exists is never touched.
+          //   - any other table (cmdb, slo, slo_dashboards, guardians) is built by another workflow, so a missing one stops the run with a
+          //     message that names that workflow.
+          const ENSURE_PLACEHOLDERS = {
+            app_map: { displayName: 'Application name map', description: 'Placeholder: application name (from the Application tag, no environment suffix) -> application ID. Replace with real rows on the Lookups tab.',
+              lookupField: 'app_name', header: ['app_name', 'appId'], pattern: "LD:app_name '^' LD:appId", row: ['__none__', '__none__'] },
+            app_ids: { displayName: 'Application ID aliases', description: 'Placeholder: alternate identifier -> primary identifier. Written by the catalog workflow.',
+              lookupField: 'alias_id', header: ['alias_id', 'appId'], pattern: "LD:alias_id '^' LD:appId", row: ['__none__', '__none__'] },
+            entity_severity: { displayName: 'Entity severity', description: 'Placeholder: critical services per application. Replace with real rows on the Lookups tab, or run the starter seed workflow.',
+              lookupField: 'row_key', header: ['appId', 'entity_name', 'severity', 'business_impact', 'row_key'], pattern: "LD:appId '^' LD:entity_name '^' LD:severity '^' LD:business_impact '^' LD:row_key", row: ['__none__', '__none__', 'low', '__none__', '__none__'] },
+            critical_services: { displayName: 'Critical services', description: 'Placeholder: entity_severity resolved to entity IDs. Filled by the critical_services workflow.',
+              lookupField: 'row_id', header: ['row_id', 'appId', 'entity_name', 'severity', 'entity_ids', 'id_count', 'business_impact'], pattern: "INT:row_id '^' LD:appId '^' LD:entity_name '^' LD:severity '^' LD:entity_ids '^' INT:id_count '^' LD:business_impact", row: ['0', '__none__', '__none__', 'low', '__none__', '0', '__none__'] },
+          };
+          const ENSURE_PRODUCERS = {
+            cmdb: 'DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb',
+            slo: 'DT-SRE APP: Refresh /lookups/dtsrepoweredapp/slo',
+            slo_dashboards: 'DT-SRE APP: Refresh /lookups/dtsrepoweredapp/slo_dashboards',
+            guardians: 'DT-SRE APP: Refresh /lookups/dtsrepoweredapp/guardians',
+          };
+
+          async function ensureLookups(names) {
+            const created = [];
+            for (const name of names) {
+              const path = '/lookups/dtsrepoweredapp/' + name;
+              let exists = true;
+              try {
+                const started = await queryExecutionClient.queryExecute({ body: { query: 'load "' + path + '" | limit 1', maxResultRecords: 1, requestTimeoutMilliseconds: 30000 } });
+                for (let i = 0; !started.result && i < 60; i++) {
+                  await new Promise((r) => setTimeout(r, 500));
+                  const p = await queryExecutionClient.queryPoll({ requestToken: started.requestToken });
+                  if (p.state === 'SUCCEEDED') break;
+                  if (p.state !== 'NOT_STARTED' && p.state !== 'RUNNING') throw new Error('query ended in state ' + p.state + ' ' + JSON.stringify(p).slice(0, 400));
+                }
+              } catch (e) {
+                // anything other than "does not exist" is left for the workflow's own queries to report
+                if (/UNKNOWN_TABULAR_FILE|doesn't exist|does not exist/i.test(String(e && e.message ? e.message : e))) exists = false;
+              }
+              if (exists) continue;
+              const t = ENSURE_PLACEHOLDERS[name];
+              if (!t) throw new Error(path + ' does not exist yet. Run "' + (ENSURE_PRODUCERS[name] || 'the workflow that builds it') + '" first.');
+              const meta = { filePath: path, displayName: t.displayName, description: t.description.slice(0, 500), lookupField: t.lookupField, parsePattern: t.pattern,
+                skippedRecords: 1, autoFlatten: true, timezone: 'UTC', locale: 'en_US', overwrite: true };
+              const boundary = '----ensure' + Date.now() + Math.random().toString(36).slice(2);
+              const body =
+                '--' + boundary + '\r\n' + 'Content-Disposition: form-data; name="request"\r\n' + 'Content-Type: application/json\r\n\r\n' + JSON.stringify(meta) + '\r\n' +
+                '--' + boundary + '\r\n' + 'Content-Disposition: form-data; name="content"; filename="' + name + '"\r\n' + 'Content-Type: application/octet-stream\r\n\r\n' +
+                t.header.join('^') + '\n' + t.row.join('^') + '\n' + '\r\n' + '--' + boundary + '--\r\n';
+              const resp = await fetch('/platform/storage/resource-store/v1/files/tabular/lookup:upload', { method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=' + boundary }, body });
+              const text = await resp.text();
+              if (!resp.ok) throw new Error('Could not create the missing lookup ' + path + ': ' + resp.status + ' ' + text);
+              created.push(path);
+              console.log('Created missing placeholder lookup ' + path);
+            }
+            return created;
+          }
+
           // GENERATED PARTS: the three APP_ID_FROM_* constants below are produced by scripts/generate-snapshot-workflow.mjs
           // from ui/app/queries/maturityQueries.ts, so an application ID is resolved here exactly as in the app (an
           // `<appIdKey>:<code>` tag, or an `Application:<Name>` tag mapped through the application ID map table). Edit that
@@ -281,6 +341,7 @@ workflow:
 
           export default async function () {
             CFG = await loadAppConfig();
+            await ensureLookups(['app_map', 'app_ids', 'entity_severity', 'cmdb']);
             TAG_KEYS_RT = CFG.tagKeys;
             // 1. every appId present in the source list
             const appIdRows = await runDql(
