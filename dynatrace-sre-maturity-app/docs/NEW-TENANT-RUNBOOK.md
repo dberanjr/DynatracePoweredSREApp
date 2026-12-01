@@ -34,9 +34,9 @@ Fill this table before touching anything. Every later step depends on it.
 | How are entities tagged, and under **which tag keys**? Several are fine (`utan:<code>`, a Kubernetes label, a cloud tag); list every key that carries the ID | `utan:<code>`; Kubernetes `nm.kubernetes/utan` | |
 | Which **column of their CMDB holds the same value the tags carry**? (CMDBs often have several ID-like columns; check, do not assume: step 2.5) | NM's table has `utan` and `app_number`; the tags follow `app_number` far more often | |
 | How long can an identifier be? | 10 | |
-| Where is the CMDB data, and which columns hold name, tier, owner, director, support group, status? | `/lookups/utan_data` (`SNOW_app_name`, `top_tier`, `managed_by`, `ownership_by`, `maintained_by`) | |
+| Where is the CMDB data, and which columns hold name, tier, owner, director, support group, status? Which columns hold an application ID? | `/lookups/app_services_lookup` (`app_number` as Application ID; `sm_u_utan`, `bs_u_utan` as other ID columns; `app_name`, `app_u_is_top_tier`, `app_it_application_owner`, `app_u_product_lead`, `app_supported_by`, `app_active`) | |
 | What do the tier values mean, and which count as critical? | `yes` = Top tier (critical), `no` = Not top tier | |
-| Is there an operational-status column? | No, so leave the mapping blank | |
+| Is there an operational-status column, and what are its values? | NM maps `app_active` (`TRUE` / `FALSE`). The app hides applications whose status is `Retired` or `FALSE`; any other value, or blank, counts as active | |
 | Cloud tag key for cloud resources (optional) | none | |
 
 **Check the data quality now** (step 2 shows how). Malformed rows and identifiers with no live entities are the
@@ -118,10 +118,10 @@ What you tell it is entered **in the app, on the Settings page** (step 5), not i
 
 | Setting (Settings > Application catalog) | Meaning | NM example |
 |---|---|---|
-| Your lookup table | Your source table | `/lookups/updated_utan_data` |
-| Your column, per catalog field | Which of your columns holds each catalog field (Application ID, name, tier, status, director, owner, support group); blank = you have none (written blank) | Application ID = `utan`, name = `SNOW_app_name`, tier = `top_tier` |
-| Other identifier columns | More columns of your table that also hold an ID of the application (up to 4). Entities may be tagged with the value of any of them | `bs_u_utan`, `sm_u_utan` (with `app_number` as the Application ID column) |
-| Extra fields | Extra columns copied as they are and shown in the profile banner | `Engineering_lead`, `portfolio` |
+| Your lookup table | Your source table | `/lookups/app_services_lookup` |
+| Your column, per catalog field | Which of your columns holds each catalog field (Application ID, name, tier, status, director, owner, support group); blank = you have none (written blank) | Application ID = `app_number`, name = `app_name`, tier = `app_u_is_top_tier` |
+| Other identifier columns | More columns of your table that also hold an ID of the application (up to 4). Entities may be tagged with the value of any of them | `sm_u_utan`, `bs_u_utan` (with `app_number` as the Application ID column) |
+| Extra fields | Extra columns copied as they are and shown in the profile banner | (none on NM) |
 | Live within | How recent "live" is | `24h` |
 | Entity tag keys (Settings > Application identifier) | Tags that carry the ID; also used to decide which applications are live | `utan, nm.kubernetes/utan` |
 
@@ -165,8 +165,9 @@ applications, and 38 resolved to entity IDs on the first run.
 ### 2.5 Check for known data problems
 
 - Identifiers that appear as entity tags but not in the CMDB. NM had about 335 of these; they are invisible in
-  the app until added to the source table.
-- Malformed rows (embedded delimiters, truncated lines). NM's `updated_utan_data` had some (for example
+  the app until added to the source table. The catalog also drops source rows whose ID is not on a Smartscape node or has no
+  other data; the workflow's run output counts them (`rowsNotOnSmartscape`, `rowsWithNoOtherData`, `duplicatesSkipped`, `rowsWithoutId`). On NM, 7,135 source rows gave 492 catalog rows.
+- Malformed rows (embedded delimiters, truncated lines). NM's earlier `updated_utan_data` had some (for example
   identifier `10014`).
 - **An ID column that does not match the tags.** NM's table had two ID-like columns, and 1,252 of its 2,254 rows had
   different values in them. The tags followed `app_number` (397 of 511 tag values) more than `utan` (354), so with `utan`
@@ -241,8 +242,8 @@ saying so. Until the table exists the workflows stop with "Cannot read /lookups/
 | Entity tag keys | `utan, nm.kubernetes/utan` | One or several, comma separated. An entity carrying `<key>:<id>` for **any** of them belongs to application `<id>`. The values must be the same IDs your source table uses. |
 | Cloud resource tag key | blank | Case-sensitive key on AWS/Azure/GCP resources and guardians; blank = the first tag key. |
 | Longest identifier (characters) | `10` | Default is 3. A value that is too small silently drops every application. |
-| Your lookup table and columns | `/lookups/updated_utan_data` | Your source table and which column fills each catalog field (see 2.2). Use **Detect columns** to list its columns. |
-| Operational status column | blank | A column that does not exist in your table makes the picker show only "N/A". The Settings page warns in red. |
+| Your lookup table and columns | `/lookups/app_services_lookup` | Your source table and which column fills each catalog field (see 2.2). Use **Detect columns** to list its columns. |
+| Operational status column | `app_active` | Optional. The picker and the Dependencies page hide / refuse applications whose status is `Retired` or `FALSE` (any case); other values and blank count as active. A column that does not exist in your table makes the picker show only "N/A"; the Settings page warns in red. |
 | Tier values | `yes` = Top tier (critical), `no` = Not top tier | |
 
 Settings other than these (the lookup tables' names and columns, the Application ID alias `appId`) are fixed.
@@ -252,8 +253,11 @@ Settings other than these (the lookup tables' names and columns, the Application
 ### 6.1 Snapshot bucket (once per tenant, needs an administrator)
 
 The daily snapshot events are stored in their **own Grail bucket**, `dtsrepoweredapp_snapshots` (table `bizevents`),
-which gives them their own retention and lets their records be deleted. The workflow stops with a clear error until the
-bucket exists and an OpenPipeline route sends the events there.
+which gives them their own retention and lets their records be deleted. **Current state:** the bucket check in the snapshot workflow is temporarily disabled (marked `TEMPORARILY DISABLED` in
+[sre-maturity-daily-snapshot.script.template.js](../scripts/workflow-scripts/sre-maturity-daily-snapshot.script.template.js)), so without the bucket the
+events go to the default bizevents bucket, and the app's trend chart reads both. Create the bucket **before the first snapshot run** on a new
+tenant; the verification queries in step 7 assume it exists. Once it does on every tenant, re-enable the check and remove
+`default_bizevents` from the trend query in `ScorecardsPage.tsx`.
 
 ```
 node scripts/setup-snapshot-bucket.mjs --context <dtctl-context> --dry-run      # preview
@@ -358,8 +362,9 @@ These are conventions in the app that settings do not cover yet:
   `SN-Svc-Map-NMC-Loans (47689)` already follow it; its dashboards and notebooks mostly do not, so those checks stay
   low until teams name them that way.
 - The `workflow.import.servicenow.appci` bizevent fallback is not configurable.
-- The picker query filters out `operational_status != "Retired"`, so a missing status column must be handled with a
-  blank mapping (step 5), not left unmapped.
+- The picker and the Dependencies page hide applications whose operational status is `Retired` or `FALSE`, so a missing status
+  column must be handled with a blank mapping (step 5), not left unmapped. The picker lists only applications in the catalog,
+  i.e. with a Smartscape node plus other Grail data.
 - `davis:problems:read` does not appear in the IAM docs. Whether `storage:events:read` is enough for
   `dt.davis.problems` is unverified.
 
@@ -375,5 +380,5 @@ These are conventions in the app that settings do not cover yet:
 | Snapshot "succeeds" but no bizevents | Older versions swallowed ingest errors | Regenerate and redeploy; the current script throws on failure. |
 | Snapshot fails with 403 on ingest | Actor lacks `openpipeline:bizevents:ingest` | Step 3. |
 | Snapshot stops: bucket does not exist, or no events reached it | The snapshot bucket or its OpenPipeline route is missing | Step 6.1. |
-| A workflow stops: cannot read `/lookups/dtsrepoweredapp/config` | The catalog workflow has not run yet | Run it first (step 6.2). |
+| A workflow stops: cannot read `/lookups/dtsrepoweredapp/config` | Settings have never been saved on this tenant | Save Settings in the app (step 5), then run the catalog workflow first (step 6.2). |
 | SLO-dashboards workflow reports 0 matches | The 3-character name convention does not fit | See known gaps (not yet configurable). |
