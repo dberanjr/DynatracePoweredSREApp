@@ -87,9 +87,41 @@ async function runDql(rawQuery, maxResultRecords) {
   throw new Error('DQL poll timed out');
 }
 
+// Lookups other queries of the app load but that this workflow does not build. A query that loads a table which does not exist
+// fails with UNKNOWN_TABULAR_FILE (the name map is part of the entity-tag query used below), and an empty table has no columns,
+// so a missing table is created here with one placeholder row (values "__none__"); the app and the workflows ignore it.
+// A table that already exists is never touched.
+const PLACEHOLDER_LOOKUPS = [
+  { filePath: '/lookups/dtsrepoweredapp/app_map', displayName: 'Application name map', description: 'Placeholder: application name (from the Application tag, no environment suffix) -> application ID. Replace with real rows on the Lookups tab.',
+    lookupField: 'app_name', header: ['app_name', 'appId'], pattern: "LD:app_name '^' LD:appId", row: ['__none__', '__none__'] },
+  { filePath: '/lookups/dtsrepoweredapp/entity_severity', displayName: 'Entity severity', description: 'Placeholder: critical services per application. Replace with real rows on the Lookups tab, or run the starter seed workflow.',
+    lookupField: 'row_key', header: ['appId', 'entity_name', 'severity', 'business_impact', 'row_key'], pattern: "LD:appId '^' LD:entity_name '^' LD:severity '^' LD:business_impact '^' LD:row_key", row: ['__none__', '__none__', 'low', '__none__', '__none__'] },
+  { filePath: '/lookups/dtsrepoweredapp/critical_services', displayName: 'Critical services', description: 'Placeholder: entity_severity resolved to entity IDs. Filled by the critical_services workflow.',
+    lookupField: 'row_id', header: ['row_id', 'appId', 'entity_name', 'severity', 'entity_ids', 'id_count', 'business_impact'], pattern: "INT:row_id '^' LD:appId '^' LD:entity_name '^' LD:severity '^' LD:entity_ids '^' INT:id_count '^' LD:business_impact", row: ['0', '__none__', '__none__', 'low', '__none__', '0', '__none__'] },
+];
+
+async function ensurePlaceholderLookups() {
+  const created = [];
+  for (const t of PLACEHOLDER_LOOKUPS) {
+    let exists = true;
+    try { await runDql('load "' + t.filePath + '" | limit 1', 1); } catch (e) {
+      if (/UNKNOWN_TABULAR_FILE|doesn't exist|does not exist/i.test(String(e && e.message ? e.message : e))) exists = false;   // anything else: leave the table alone
+    }
+    if (exists) continue;
+    await uploadLookup({
+      filePath: t.filePath, displayName: t.displayName, description: t.description, lookupField: t.lookupField,
+      skippedRecords: 1, parsePattern: t.pattern,
+    }, t.header.join(D) + '\n' + t.row.join(D) + '\n', t.filePath.split('/').pop());
+    created.push(t.filePath);
+  }
+  return created;
+}
+
 export default async function () {
   const cfg = await loadAppConfig();
   CFG = cfg;
+  const placeholdersCreated = await ensurePlaceholderLookups();
+  if (placeholdersCreated.length) console.log('Created missing placeholder lookups: ' + placeholdersCreated.join(', '));
   const SRC = cfg.text('sourcePath');
   if (!/^\/lookups\/[A-Za-z0-9_\-./]+$/.test(SRC)) throw new Error('No source table is configured. Open the SRE maturity app, go to Settings, enter your lookup table under "Application catalog", and Save.');
   let columns = {};
@@ -279,6 +311,7 @@ export default async function () {
     rowsWithNoOtherData: noOtherData,
     duplicatesSkipped: duplicates,
     rowsWithoutId: noId,
+    placeholderLookupsCreated: placeholdersCreated,
     signalsUsed: Object.keys(available).filter((k) => available[k]),
     signalErrors,
     bytes: content.length,
