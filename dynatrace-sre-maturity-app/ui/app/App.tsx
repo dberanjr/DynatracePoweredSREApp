@@ -41,9 +41,9 @@ export interface Timeframe {
 const APP_ID_LOOKUP_QUERY = `${LOAD.cmdb}
 | filter not in(lower(operational_status), {"retired", "false"})
 | filter isNotNull(${APP_ID_FIELD})
-| summarize appName = takeFirst(name), by:{${APP_ID_FIELD}}
+| summarize appName = takeFirst(name)${HAS_ALT_IDS ? ", altIds = takeFirst(alt_ids)" : ""}, by:{${APP_ID_FIELD}}
 | sort ${APP_ID_FIELD} asc
-| fields ${APP_ID_FIELD}, appName
+| fields ${APP_ID_FIELD}, appName${HAS_ALT_IDS ? ", altIds" : ""}
 | limit 10000`;
 
 // Fallback: derive application ID values from entity tags (no application name available)
@@ -104,6 +104,8 @@ export const App = () => {
     return appIdData.records.map((r: Record<string, unknown>) => ({
       code: String(r[APP_ID_FIELD]),
       name: r.appName != null ? String(r.appName) : "",
+      // Alternate IDs (comma separated, blank when none): searchable in the picker, shown after the name.
+      alts: r.altIds != null ? String(r.altIds).split(",").map((x) => x.trim()).filter(Boolean).join(", ") : "",
     }));
   }, [appIdData]);
 
@@ -156,9 +158,9 @@ export const App = () => {
                   <SelectOption
                     key={opt.code}
                     value={opt.code}
-                    textValue={opt.name ? `${opt.code} ${opt.name}` : opt.code}
+                    textValue={[opt.code, opt.name, opt.alts].filter(Boolean).join(" ")}
                   >
-                    {opt.name ? `${opt.code} (${opt.name})` : opt.code}
+                    {(opt.name ? `${opt.code} (${opt.name})` : opt.code) + (opt.alts ? ` · also ${opt.alts}` : "")}
                   </SelectOption>
                 ))}
               </SelectContent>
