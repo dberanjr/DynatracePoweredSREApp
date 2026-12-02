@@ -683,12 +683,15 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
   // "workflow.summary.sre_maturity"). Filters early (event.type, then
   // applicationci) since this is a large shared tenant. dedup collapses a
   // same-day manual re-run down to its latest snapshot.
+  // Older snapshots (written before the generic app) carry the ID in a field named after the customer's own identifier
+  // (United: applicationci); coalesce reads both so their history stays on the chart after the switch to appId.
   // TEMPORARY: default_bizevents is also read, because the snapshot workflow currently sends its events there until the
   // snapshot bucket exists. Remove it from the filter once that bucket is in use.
   const trendQuery = `fetch bizevents, from:now()-90d
 | filter in(dt.system.bucket, array("${SNAPSHOT_BUCKET}", "default_bizevents"))
 | filter event.type == "workflow.summary.sre_maturity"
-| filter lower(appId) == lower("${appId}")
+| fieldsAdd snapshotAppId = coalesce(appId, applicationci)
+| filter lower(snapshotAppId) == lower("${appId}")
 | sort timestamp desc
 | dedup snapshotDate
 | sort timestamp asc
