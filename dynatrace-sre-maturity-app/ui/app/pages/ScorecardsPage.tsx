@@ -9,7 +9,7 @@ import { SkeletonKeyframes } from "../components/SkeletonBar";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
 import { useLiveCheckOverride, LiveCheckOverride } from "../hooks/useLiveCheckOverride";
 import { LevelId, LevelRecord } from "../components/checkStatus";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines, CLOUD_FIELD } from "../queries/maturityQueries";
 
 import { SNAPSHOT_BUCKET, APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG } from "../settings/appSettings";
 interface Props {
@@ -124,17 +124,17 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 // verify against, but a wrong field name just yields 0 rows, not an error.)
 | lookup [
     smartscapeNodes "AWS*"
-    | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
+    | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
     | append [
         smartscapeNodes "AZURE*"
-        | fieldsFlatten \`tags:azure\`, fields:{${APP_ID_CLOUD_TAG}}
+        | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_FIELD}}
       ]
     | append [
         smartscapeNodes "GCP*"
-        | fieldsFlatten \`tags:gcp_labels\`, fields:{${APP_ID_CLOUD_TAG}}
+        | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_FIELD}}
       ]
-    | filter isNotNull(${APP_ID_CLOUD_TAG})
-    | fieldsAdd ${APP_ID_FIELD} = lower(${APP_ID_CLOUD_TAG})${canonNL()}
+    | filter isNotNull(${CLOUD_FIELD})
+    | fieldsAdd ${APP_ID_FIELD} = lower(${CLOUD_FIELD})${canonNL()}
     | summarize cloudCount = count(), by:{${APP_ID_FIELD}}
   ], sourceField:${APP_ID_FIELD}, lookupField:${APP_ID_FIELD}, fields:{cloudCount}
 | fieldsRename cloudResources = cloudCount
@@ -502,9 +502,9 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 //   they live in K8s workload YAML, which needs a separate per-mechanism evaluation.
 | lookup [
     smartscapeNodes "AWS*"
-    | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
-    | filter isNotNull(${APP_ID_CLOUD_TAG})
-    ${cloudAppIdLines(APP_ID_CLOUD_TAG)}
+    | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
+    | filter isNotNull(${CLOUD_FIELD})
+    ${cloudAppIdLines(CLOUD_FIELD)}
     | summarize
         cloudTotal = count(),
         asgCount = countIf(type == "AWS_AUTOSCALING_AUTOSCALINGGROUP"),

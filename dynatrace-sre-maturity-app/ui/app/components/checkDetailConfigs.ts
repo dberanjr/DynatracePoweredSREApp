@@ -3,7 +3,7 @@
 // Keep in sync with ScorecardsPage.tsx when queries change.
 
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, appIdFromWorkflowTitle, appIdForWorkflowTitle, appIdFromNameWords, nameWordsExpr, hasTierLookup, expandAppId, cloudTagIsApp, cloudAppIdLines, canonNL } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, appIdFromWorkflowTitle, appIdForWorkflowTitle, appIdFromNameWords, nameWordsExpr, hasTierLookup, expandAppId, cloudTagIsApp, cloudAppIdLines, canonNL, CLOUD_FIELD } from "../queries/maturityQueries";
 
 import { APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG, APP_ID_TAG_KEY } from "../settings/appSettings";
 export interface CheckDetailConfig {
@@ -441,40 +441,40 @@ fetch dt.entity.service
       `Ensure cloud resources are tagged with '${APP_ID_LABEL}:<code>' at the cloud-provider level, and that a Cloud connection (AWS/Azure/GCP integration) is configured in Dynatrace so those resources are discovered.`,
     chartType: "table",
     detailQuery: (appId: string) => `smartscapeNodes "AWS*"
-| fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
+| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
 | fieldsAdd provider = "AWS", displayName = coalesce(aws.resource.id, name), region = aws.region
-${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
+${cloudTagIsApp(CLOUD_FIELD, `lower("${appId}")`)}
 | append [
     smartscapeNodes "AZURE*"
-    | fieldsFlatten \`tags:azure\`, fields:{${APP_ID_CLOUD_TAG}}
+    | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_FIELD}}
     | fieldsAdd provider = "Azure", displayName = coalesce(azure.resource.name, azure.resource.id, name), region = azure.location
-    ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
+    ${cloudTagIsApp(CLOUD_FIELD, `lower("${appId}")`)}
   ]
 | append [
     smartscapeNodes "GCP*"
-    | fieldsFlatten \`tags:gcp_labels\`, fields:{${APP_ID_CLOUD_TAG}}
+    | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_FIELD}}
     | fieldsAdd provider = "GCP", displayName = coalesce(gcp.resource.name, gcp.resource.id, name), region = gcp.region
-    ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
+    ${cloudTagIsApp(CLOUD_FIELD, `lower("${appId}")`)}
   ]
 | sort type asc, displayName asc
 | fields type, name = displayName, region, provider, entityId = id
 | limit 500`,
     cloudResourceRowClick: true,
     secondaryQuery: (appId: string) => `smartscapeNodes "AWS*"
-| fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
+| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
 | fieldsAdd provider = "AWS", cloudRegion = aws.region
-${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
+${cloudTagIsApp(CLOUD_FIELD, `lower("${appId}")`)}
 | append [
     smartscapeNodes "AZURE*"
-    | fieldsFlatten \`tags:azure\`, fields:{${APP_ID_CLOUD_TAG}}
+    | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_FIELD}}
     | fieldsAdd provider = "Azure", cloudRegion = azure.location
-    ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
+    ${cloudTagIsApp(CLOUD_FIELD, `lower("${appId}")`)}
   ]
 | append [
     smartscapeNodes "GCP*"
-    | fieldsFlatten \`tags:gcp_labels\`, fields:{${APP_ID_CLOUD_TAG}}
+    | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_FIELD}}
     | fieldsAdd provider = "GCP", cloudRegion = gcp.region
-    ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
+    ${cloudTagIsApp(CLOUD_FIELD, `lower("${appId}")`)}
   ]
 | summarize count = count(), regions = collectDistinct(cloudRegion), resourceType = takeFirst(aws.resource.type), by:{type, provider}
 | sort count desc
@@ -485,16 +485,16 @@ ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
     cloudTypeRowClick: true,
     showTypeWordCloud: true,
     scorecardSnippet: `smartscapeNodes "AWS*"
-| fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
+| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
 | append [
     smartscapeNodes "AZURE*"
-    | fieldsFlatten \`tags:azure\`, fields:{${APP_ID_CLOUD_TAG}}
+    | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_FIELD}}
   ]
 | append [
     smartscapeNodes "GCP*"
-    | fieldsFlatten \`tags:gcp_labels\`, fields:{${APP_ID_CLOUD_TAG}}
+    | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_FIELD}}
   ]
-${cloudAppIdLines(APP_ID_CLOUD_TAG)}
+${cloudAppIdLines(CLOUD_FIELD)}
 | summarize cloudCount = count(), by:{${APP_ID_FIELD} = cloudApp}
 
 // Pass: cloudCount > 0
@@ -1339,8 +1339,8 @@ ${appIdFromNameWords("event.name", "appId", "burnWord")}
     chartType: "table",
     detailQuery: (appId: string) => `smartscapeNodes "AWS*"
 | filter matchesValue(type, "AWS_AUTOSCALING_AUTOSCALINGGROUP", "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "AWS_EKS_NODEGROUP")
-| fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
-${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
+| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
+${cloudTagIsApp(CLOUD_FIELD, `lower("${appId}")`)}
 | fieldsAdd mechanism = if(type == "AWS_AUTOSCALING_AUTOSCALINGGROUP", "EC2 Auto Scaling Group",
     else: if(type == "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "ECS Service Auto Scaling",
       else: "EKS Managed Nodegroup"))
@@ -1356,8 +1356,8 @@ ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
     cloudResourceRowClick: true,
     secondaryQuery: (appId: string) => `smartscapeNodes "AWS*"
 | filter matchesValue(type, "AWS_AUTOSCALING_AUTOSCALINGGROUP", "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "AWS_EKS_NODEGROUP")
-| fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
-${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
+| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
+${cloudTagIsApp(CLOUD_FIELD, `lower("${appId}")`)}
 | fieldsAdd mechanism = if(type == "AWS_AUTOSCALING_AUTOSCALINGGROUP", "EC2 Auto Scaling Group",
     else: if(type == "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "ECS Service Auto Scaling",
       else: "EKS Managed Nodegroup"))
@@ -1376,9 +1376,9 @@ ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
 // cloudTotal is carried alongside so the check can distinguish
 // "no cloud at all" (n/a) from "has cloud, nothing autoscales" (fail).
 smartscapeNodes "AWS*"
-| fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
-| filter isNotNull(${APP_ID_CLOUD_TAG})
-${cloudAppIdLines(APP_ID_CLOUD_TAG)}
+| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
+| filter isNotNull(${CLOUD_FIELD})
+${cloudAppIdLines(CLOUD_FIELD)}
 | summarize
     cloudTotal = count(),
     asgCount   = countIf(type == "AWS_AUTOSCALING_AUTOSCALINGGROUP"),
