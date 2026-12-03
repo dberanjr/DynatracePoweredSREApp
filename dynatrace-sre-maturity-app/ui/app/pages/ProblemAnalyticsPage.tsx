@@ -6,32 +6,35 @@ import { ChartCard } from "../components/ChartCard";
 import { TableCard } from "../components/TableCard";
 import { InfographicList } from "../components/InfographicList";
 import { SparklineCard } from "../components/SparklineCard";
+import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
 
+import { APP_ID_FIELD, APP_ID_TAG_KEY } from "../settings/appSettings";
+import { problemTagIdExpr, canonNL } from "../queries/maturityQueries";
 interface Props {
-  appCI: string;
+  appId: string;
   timeframe: { from: string; to: string };
 }
 
-export const ProblemAnalyticsPage = ({ appCI, timeframe }: Props) => {
+export const ProblemAnalyticsPage = ({ appId, timeframe }: Props) => {
   const tf = `from:${timeframe.from}, to:${timeframe.to}`;
 
-  // Link to the new Davis Problems app filtered to this AppCI
-  const problemsAppBase = "https://YOUR_TENANT.apps.dynatrace.com/ui/apps/dynatrace.davis.problems/";
-  const tagFilter = encodeURIComponent(`"Entity tags" = "applicationci:${appCI.toLowerCase()}"`);
+  // Link to the new Davis Problems app filtered to this application ID
+  const problemsAppBase = `${getEnvironmentUrl().replace(/\/+$/, "")}/ui/apps/dynatrace.davis.problems/`;
+  const tagFilter = encodeURIComponent(`"Entity tags" = "${APP_ID_TAG_KEY}:${appId.toLowerCase()}"`);
   const fromParam = encodeURIComponent(timeframe.from);
   const toParam = encodeURIComponent(timeframe.to);
   const allProblemsUrl = `${problemsAppBase}?from=${fromParam}&to=${toParam}&filters=${tagFilter}`;
   const activeProblemsUrl = `${problemsAppBase}?from=${fromParam}&to=${toParam}&filters=${tagFilter}+AND+${encodeURIComponent('"Status" = "Active"')}`;
   const closedProblemsUrl = `${problemsAppBase}?from=${fromParam}&to=${toParam}&filters=${tagFilter}+AND+${encodeURIComponent('"Status" = "Closed"')}`;
-  // User-impacting link uses AppCI + Active status filter
+  // User-impacting link uses application ID + Active status filter
   // The tile count is derived from the DQL query which filters by isNotNull(dt.davis.affected_users_count)
   const userImpactingUrl = `${problemsAppBase}?from=${fromParam}&to=${toParam}&filters=${tagFilter}+AND+${encodeURIComponent('"Status" = "Active"')}`;
 
-  // Common filter — joins davis problems with the AppCI tag
+  // Common filter — joins davis problems with the application ID tag
   const problemBase = `fetch dt.davis.problems, ${tf}
-| fieldsAdd appci = splitString(splitString(toString(entity_tags), "applicationci:")[1], "\\"")[0]
+| fieldsAdd appId = ${problemTagIdExpr()}${canonNL("appId")}
 | filter event.kind == "DAVIS_PROBLEM" and dt.davis.is_duplicate == false
-| filter lower(appci) == lower("${appCI}")`;
+| filter lower(appId) == lower("${appId}")`;
 
   // ── KPI queries ──
   const totalProblemsQuery = `${problemBase}
@@ -100,8 +103,8 @@ export const ProblemAnalyticsPage = ({ appCI, timeframe }: Props) => {
 | fieldsAdd dt.entity.service = if(startsWith(affected_entity_ids[0],"SERVICE"), affected_entity_ids[0])
 | fieldsAdd Service = entityName(dt.entity.service)
 | filter isNotNull(Service)
-| fieldsAdd appci = splitString(splitString(toString(entity_tags), "applicationci:")[1], "\\"")[0]
-| filter lower(appci) == lower("${appCI}")
+| fieldsAdd appId = ${problemTagIdExpr()}${canonNL("appId")}
+| filter lower(appId) == lower("${appId}")
 | summarize Problems = count(), by:{Service}
 | sort Problems desc
 | limit 15`;

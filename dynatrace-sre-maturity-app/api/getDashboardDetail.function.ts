@@ -1,5 +1,36 @@
+import { queryExecutionClient } from '@dynatrace-sdk/client-query';
 import { getEnvironmentId } from '@dynatrace-sdk/app-environment';
 import { usersAndGroupsClient } from '@dynatrace-sdk/client-iam';
+
+// Alternate IDs (Settings list more than one identifier column): an application is also known by the IDs in
+// /lookups/dtsrepoweredapp/app_ids (alias_id -> appId). The ID itself plus its aliases, lower case; just the ID when there are none.
+async function idsOfApplication(appId: string): Promise<Set<string>> {
+  const ids = new Set<string>([appId]);
+  if (!/^[a-z0-9_-]{1,64}$/.test(appId)) return ids;
+  try {
+    const started = await queryExecutionClient.queryExecute({
+      body: { query: `load "/lookups/dtsrepoweredapp/app_ids" | filter appId == "${appId}" | fields alias_id | limit 100`, maxResultRecords: 100 },
+    });
+    let records: Array<Record<string, unknown> | null> | undefined = started.result?.records;
+    for (let i = 0; !records && i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const p = await queryExecutionClient.queryPoll({ requestToken: started.requestToken! });
+      if (p.state === 'SUCCEEDED') records = p.result?.records ?? [];
+      else if (p.state !== 'NOT_STARTED' && p.state !== 'RUNNING') return ids;
+    }
+    for (const r of records ?? []) {
+      const alias = String(r?.alias_id ?? '').trim().toLowerCase();
+      if (alias && alias !== '__none__') ids.add(alias);
+    }
+  } catch {
+    // no alias table: the application has no alternate IDs
+  }
+  return ids;
+}
+
+// The naming rule (same as the app's queries, see nameWordsExpr in ui/app/queries/maturityQueries.ts): a name belongs to an
+// application when the application's ID is one of its WORDS, ignoring case. Words are separated by whitespace and _ - : / . , ( ) [ ] |
+const nameWords = (name: string): string[] => name.toLowerCase().split(/[\s_\-:/.,()[\]|]+/).filter(Boolean);
 
 interface DocumentEntry {
   id: string;
@@ -19,7 +50,7 @@ export interface DashboardDetail {
   ownerName: string;
 }
 
-// Live equivalent of the "Refresh /lookups/slo-dashboards" workflow's aggregation
+// Live equivalent of the "DT-SRE APP: Refresh /lookups/dtsrepoweredapp/slo_dashboards" workflow's aggregation
 // logic, called on-demand from the modal instead of relying on a scheduled workflow —
 // same reliability issue as getGuardianDetail.function.ts.
 export default async function (input: unknown = undefined) {
@@ -28,9 +59,9 @@ export default async function (input: unknown = undefined) {
   // Accept either shape so the same function is testable both ways.
   const raw = (input && typeof input === 'object' && 'payload' in (input as Record<string, unknown>)
     ? (input as { payload?: unknown }).payload
-    : input) as { appCI?: string } | undefined;
-  const appCI = String(raw?.appCI || '').trim().toLowerCase();
-  if (!appCI) return { dashboards: [] };
+    : input) as { appId?: string } | undefined;
+  const appId = String(raw?.appId || '').trim().toLowerCase();
+  if (!appId) return { dashboards: [] };
 
   const docs: DocumentEntry[] = [];
   let pageKey: string | null = null;
@@ -44,13 +75,12 @@ export default async function (input: unknown = undefined) {
     pageKey = body.nextPageKey || null;
   } while (pageKey);
 
-  // Same naming convention as the lookup-table workflow: name starts with a
-  // 3-letter AppCI token and contains "SLO" as a standalone uppercase token.
-  const tokenRe = /^[A-Za-z]{3}([^A-Za-z]|$)/;
+  // Naming rule: the name contains "SLO" as a standalone uppercase token and the application's ID as a word, anywhere.
   const sloRe = /(^|[^A-Z])SLO([^A-Z]|$)/;
+  const ids = await idsOfApplication(appId);
   const matches = docs.filter((d) => {
     const name = d.name || '';
-    return sloRe.test(name) && tokenRe.test(name) && name.slice(0, 3).toLowerCase() === appCI;
+    return sloRe.test(name) && nameWords(name).some((w) => ids.has(w));
   });
 
   // Resolve owner UUIDs -> display names in one batch call.

@@ -1,0 +1,502 @@
+metadata:
+  version: '1'
+  dependencies:
+    apps:
+    - id: dynatrace.automations
+      version: ^1.3590.2
+  inputs: []
+workflow:
+  title: 'DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb (application catalog from your AppId source table)'
+  description: Daily build of the app's application catalog, /lookups/dtsrepoweredapp/cmdb, from the
+    table your organisation supplies. Maps your column names to the app's fixed columns and
+    keeps only applications whose ID is on a Smartscape node and has other data in Grail (tagged
+    entities, logs, metrics or events), with a count per kind. The source table is not modified.
+    The source table, column mapping and tag keys are read from the app's Settings.
+  schemaVersion: 4
+  trigger:
+    schedule:
+      isActive: true
+      trigger:
+        cron: 0 5 * * *
+        type: cron
+      filterParameters: {}
+      timezone: UTC
+      inputs: {}
+  result: null
+  type: STANDARD
+  input: {}
+  hourlyExecutionLimit: 1000
+  guide: null
+  tasks:
+    build_application_catalog:
+      name: build_application_catalog
+      input:
+        script: |
+          import { queryExecutionClient } from '@dynatrace-sdk/client-query';
+
+          // ── Customer settings, read at run time ───────────────────────────────────────────────────────────────────────────────
+          // Every DT-SRE APP workflow is identical for all customers. What differs (the application ID tag keys, the cloud tag key,
+          // the longest ID and, for the catalog workflow, the source table and its column mapping) is read from
+          // /lookups/dtsrepoweredapp/config, which the app's Settings page writes. Until Settings have been saved, the workflows stop
+          // with an error that says so.
+          // The generated queries contain markers and placeholders that applyAppConfig fills in: __TAGHIT__(<tags array>) for
+          // "this entity carries one of the tag keys", __APPIDKEY__ (the first tag key), __CLOUDTAGKEY__ and __IDMAX__, and, for
+          // alternate application IDs (more than one identifier column in Settings): __EXPAND_APPID__ and __CANON__(<field>), which
+          // expand to the mapping of an alternate ID to the primary one when alternate IDs are configured and to nothing otherwise.
+          const CANON_LINES = `| lookup [
+              load "/lookups/dtsrepoweredapp/app_ids"
+            ], sourceField:__F__, lookupField:alias_id, fields:{canonPrimary = appId}
+          | fieldsAdd __F__ = coalesce(canonPrimary, __F__)
+          | fieldsRemove canonPrimary`;   // the mapping, with __F__ standing for the field
+          const APP_CONFIG_PATH = '/lookups/dtsrepoweredapp/config';
+
+          async function loadAppConfig() {
+            let records;
+            try {
+              const started = await queryExecutionClient.queryExecute({
+                body: { query: 'load "' + APP_CONFIG_PATH + '"', maxResultRecords: 100, requestTimeoutMilliseconds: 30000 },
+              });
+              records = started.result ? started.result.records || [] : null;
+              for (let i = 0; records === null && i < 60; i++) {
+                await new Promise((r) => setTimeout(r, 500));
+                const p = await queryExecutionClient.queryPoll({ requestToken: started.requestToken });
+                if (p.state === 'SUCCEEDED') records = (p.result && p.result.records) || [];
+                else if (p.state !== 'NOT_STARTED' && p.state !== 'RUNNING') throw new Error('query ended in state ' + p.state);
+              }
+              if (records === null) throw new Error('query timed out');
+            } catch (e) {
+              throw new Error('Cannot read ' + APP_CONFIG_PATH + '. Open the SRE maturity app, go to Settings and Save; that creates it. (' + (e && e.message ? e.message : e) + ')');
+            }
+            const raw = {};
+            for (const r of records) raw[String(r.key)] = String(r.value === undefined || r.value === null ? '' : r.value).trim();
+            const text = (k) => (raw[k] && raw[k] !== '-' ? raw[k] : '');
+            const keyOk = /^[A-Za-z_][A-Za-z0-9_./-]*$/;
+            const tagKeys = Array.from(new Set((text('tagKeys') || text('appIdKey')).split(',').map((k) => k.trim()).filter(Boolean)));
+            if (!tagKeys.length || !tagKeys.every((k) => keyOk.test(k))) throw new Error(APP_CONFIG_PATH + ' has no valid tagKeys (found "' + text('tagKeys') + '"). Fix them in the app under Settings.');
+            const cloudTagKey = text('cloudTagKey') || tagKeys[0];
+            if (!keyOk.test(cloudTagKey)) throw new Error(APP_CONFIG_PATH + ' has an invalid cloudTagKey "' + cloudTagKey + '".');
+            const idMaxLength = Number(raw.idMaxLength);
+            if (!Number.isInteger(idMaxLength) || idMaxLength < 1 || idMaxLength > 64) throw new Error(APP_CONFIG_PATH + ' has an invalid idMaxLength "' + raw.idMaxLength + '".');
+            let idColumns = [];
+            try { idColumns = JSON.parse(text('sourceIdColumns') || '[]'); } catch (e) { idColumns = []; }
+            const hasAltIds = Array.isArray(idColumns) && idColumns.some((c) => String(c).trim());
+            return { tagKeys, appIdKey: tagKeys[0], cloudTagKey, idMaxLength, hasAltIds, raw, text };
+          }
+
+          function applyAppConfig(text, c) {
+            const hit = (arr) => {
+              const one = (k) => 'matchesPhrase(' + arr + ', "*' + k + '*")';
+              return c.tagKeys.length === 1 ? one(c.tagKeys[0]) : '(' + c.tagKeys.map(one).join(' or ') + ')';
+            };
+            const canon = (field) => CANON_LINES.split('__F__').join(field);
+            return text
+              .replace(/__TAGHIT__\(([^()]*)\)/g, (m, arr) => hit(arr))
+              .replace(/__CANON__\((\w+)\)/g, (m, field) => (c.hasAltIds ? canon(field) : ''))
+              .split('__EXPAND_APPID__').join(c.hasAltIds ? '| expand appId\n' + canon('appId') + '\n| dedup id, appId' : '| expand appId')
+              .split('__APPIDKEY__').join(c.appIdKey)
+              .split('__CLOUDTAGKEY__').join(c.cloudTagKey)
+              .split('__IDMAX__').join(String(c.idMaxLength));
+          }
+
+          // alternate ID -> primary ID, from /lookups/dtsrepoweredapp/app_ids (written by the catalog workflow). Empty when the table does not
+          // exist or holds only its placeholder row. Used by the workflows that compute an application ID in JavaScript.
+          async function loadAliasMap() {
+            const map = new Map();
+            try {
+              const started = await queryExecutionClient.queryExecute({
+                body: { query: 'load "/lookups/dtsrepoweredapp/app_ids" | limit 50000', maxResultRecords: 50000, requestTimeoutMilliseconds: 30000 },
+              });
+              let records = started.result ? started.result.records || [] : null;
+              for (let i = 0; records === null && i < 60; i++) {
+                await new Promise((r) => setTimeout(r, 500));
+                const p = await queryExecutionClient.queryPoll({ requestToken: started.requestToken });
+                if (p.state === 'SUCCEEDED') records = (p.result && p.result.records) || [];
+                else if (p.state !== 'NOT_STARTED' && p.state !== 'RUNNING') return map;
+              }
+              for (const r of records || []) {
+                const alias = String(r.alias_id || '').trim().toLowerCase();
+                const primary = String(r.appId || '').trim().toLowerCase();
+                if (alias && primary && alias !== '__none__') map.set(alias, primary);
+              }
+            } catch (e) {
+              // no alias table: every ID is its own primary
+            }
+            return map;
+          }
+
+          // ── Lookup tables the queries load ────────────────────────────────────────────────────────────────────────────────────────
+          // A query that loads a table which does not exist fails with UNKNOWN_TABULAR_FILE, and an empty table has no columns. ensureLookups
+          // is called at the start of a workflow with the tables it loads:
+          //   - app_map, app_ids, entity_severity, critical_services: created with one "__none__" placeholder row when missing (the app and the
+          //     workflows ignore it). A table that exists is never touched.
+          //   - any other table (cmdb, slo, slo_dashboards, guardians) is built by another workflow, so a missing one stops the run with a
+          //     message that names that workflow.
+          const ENSURE_PLACEHOLDERS = {
+            app_map: { displayName: 'Application name map', description: 'Placeholder: application name (from the Application tag, no environment suffix) -> application ID. Replace with real rows on the Lookups tab.',
+              lookupField: 'app_name', header: ['app_name', 'appId'], pattern: "LD:app_name '^' LD:appId", row: ['__none__', '__none__'] },
+            app_ids: { displayName: 'Application ID aliases', description: 'Placeholder: alternate identifier -> primary identifier. Written by the catalog workflow.',
+              lookupField: 'alias_id', header: ['alias_id', 'appId'], pattern: "LD:alias_id '^' LD:appId", row: ['__none__', '__none__'] },
+            entity_severity: { displayName: 'Entity severity', description: 'Placeholder: critical services per application. Replace with real rows on the Lookups tab, or run the starter seed workflow.',
+              lookupField: 'row_key', header: ['appId', 'entity_name', 'severity', 'business_impact', 'row_key'], pattern: "LD:appId '^' LD:entity_name '^' LD:severity '^' LD:business_impact '^' LD:row_key", row: ['__none__', '__none__', 'low', '__none__', '__none__'] },
+            critical_services: { displayName: 'Critical services', description: 'Placeholder: entity_severity resolved to entity IDs. Filled by the critical_services workflow.',
+              lookupField: 'row_id', header: ['row_id', 'appId', 'entity_name', 'severity', 'entity_ids', 'id_count', 'business_impact'], pattern: "INT:row_id '^' LD:appId '^' LD:entity_name '^' LD:severity '^' LD:entity_ids '^' INT:id_count '^' LD:business_impact", row: ['0', '__none__', '__none__', 'low', '__none__', '0', '__none__'] },
+          };
+          const ENSURE_PRODUCERS = {
+            cmdb: 'DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb',
+            slo: 'DT-SRE APP: Refresh /lookups/dtsrepoweredapp/slo',
+            slo_dashboards: 'DT-SRE APP: Refresh /lookups/dtsrepoweredapp/slo_dashboards',
+            guardians: 'DT-SRE APP: Refresh /lookups/dtsrepoweredapp/guardians',
+          };
+
+          async function ensureLookups(names) {
+            const created = [];
+            for (const name of names) {
+              const path = '/lookups/dtsrepoweredapp/' + name;
+              let exists = true;
+              try {
+                const started = await queryExecutionClient.queryExecute({ body: { query: 'load "' + path + '" | limit 1', maxResultRecords: 1, requestTimeoutMilliseconds: 30000 } });
+                for (let i = 0; !started.result && i < 60; i++) {
+                  await new Promise((r) => setTimeout(r, 500));
+                  const p = await queryExecutionClient.queryPoll({ requestToken: started.requestToken });
+                  if (p.state === 'SUCCEEDED') break;
+                  if (p.state !== 'NOT_STARTED' && p.state !== 'RUNNING') throw new Error('query ended in state ' + p.state + ' ' + JSON.stringify(p).slice(0, 400));
+                }
+              } catch (e) {
+                // anything other than "does not exist" is left for the workflow's own queries to report
+                if (/UNKNOWN_TABULAR_FILE|doesn't exist|does not exist/i.test(String(e && e.message ? e.message : e))) exists = false;
+              }
+              if (exists) continue;
+              const t = ENSURE_PLACEHOLDERS[name];
+              if (!t) throw new Error(path + ' does not exist yet. Run "' + (ENSURE_PRODUCERS[name] || 'the workflow that builds it') + '" first.');
+              const meta = { filePath: path, displayName: t.displayName, description: t.description.slice(0, 500), lookupField: t.lookupField, parsePattern: t.pattern,
+                skippedRecords: 1, autoFlatten: true, timezone: 'UTC', locale: 'en_US', overwrite: true };
+              const boundary = '----ensure' + Date.now() + Math.random().toString(36).slice(2);
+              const body =
+                '--' + boundary + '\r\n' + 'Content-Disposition: form-data; name="request"\r\n' + 'Content-Type: application/json\r\n\r\n' + JSON.stringify(meta) + '\r\n' +
+                '--' + boundary + '\r\n' + 'Content-Disposition: form-data; name="content"; filename="' + name + '"\r\n' + 'Content-Type: application/octet-stream\r\n\r\n' +
+                t.header.join('^') + '\n' + t.row.join('^') + '\n' + '\r\n' + '--' + boundary + '--\r\n';
+              const resp = await fetch('/platform/storage/resource-store/v1/files/tabular/lookup:upload', { method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=' + boundary }, body });
+              const text = await resp.text();
+              if (!resp.ok) throw new Error('Could not create the missing lookup ' + path + ': ' + resp.status + ' ' + text);
+              created.push(path);
+              console.log('Created missing placeholder lookup ' + path);
+            }
+            return created;
+          }
+
+          // Builds the app's application catalog, /lookups/dtsrepoweredapp/cmdb, from the table your organisation supplies.
+          //
+          // Everything this workflow needs is read from /lookups/dtsrepoweredapp/config at run time, which the app's Settings page
+          // writes: your source table, which of its columns holds what, the application ID tag keys, and how recent "live" is.
+          // The workflow is identical for every customer; there is nothing to edit here.
+          //
+          // It maps your columns onto the fixed columns the app needs and keeps a row only if its application ID has at least one
+          // live Smartscape node in this tenant. Applications that nothing reports for are left out, so the app's picker, scorecards
+          // and leaderboard list only applications that can actually be scored. The source table is never modified.
+          //
+          // "Live" = a Smartscape node of any type seen in the last window that carries the application ID as a tag
+          // (`<key>:<id>` for any tag key in Settings, also as a Kubernetes label).
+          //
+          // A row is kept only if its application ID is on a Smartscape node AND has data of at least one other kind in Grail:
+          //   entities  services and hosts tagged with the ID (Dynatrace entity model; also resolved through the application name map)
+          //   logs      those tagged services or hosts wrote logs (last 2 hours, a 1-in-100 sample)
+          //   metrics   those tagged services reported request counts, or hosts CPU (last 2 hours)
+          //   events    events that carry the ID as an attribute named after a tag key (last 24 hours)
+          // Alternate IDs: when Settings list more than one identifier column, a source row has one PRIMARY ID (the column chosen as
+          // Application ID) and alternates. The catalog row is keyed by the primary ID, `alt_ids` lists the alternates, the data counts add up
+          // over all of the row's IDs, and /lookups/dtsrepoweredapp/app_ids (alias_id -> appId) tells the app's queries to count data tagged
+          // with an alternate ID under the primary one. The row is kept if any of its IDs qualifies.
+          // Logs, metrics and traces rarely carry the tag themselves; they belong to an application through the entities that wrote them.
+          // The catalog gets one count column per kind, so the app can show where an application's data is.
+
+          const DST          = '/lookups/dtsrepoweredapp/cmdb';
+          const ALIAS_PATH   = '/lookups/dtsrepoweredapp/app_ids';
+          // Settings field key -> the catalog column it fills (generated from LOOKUP_DEFS.cmdb). The first entry is the application ID.
+          const FIELD_TO_OUT = {"appId":"appId","name":"name","tier":"business_criticality","status":"operational_status","director":"managed_by.u_managing_director","owner":"owned_by","supportGroup":"support_group"};
+          const D            = '^';                 // field delimiter; stripped from values below so it can never occur in one
+
+          const APP_ID_FROM_ENTITY_TAGS = `| fieldsAdd appIdTagged = arrayDistinct(
+              iCollectArray(
+                splitString(
+                  arrayRemoveNulls(
+                    iCollectArray(
+                      if(__TAGHIT__(tags[]), lower(tags[]))
+                    )
+                  )[], ":"
+                )[1]
+              )
+            )
+          | fieldsAdd appIdName = lower(arrayFirst(splitString(replaceString(arrayFirst(arrayRemoveNulls(iCollectArray(if(startsWith(lower(tags[]), "application:"), substring(tags[], from: 12))))), "\\\\", ""), "::")))
+          | lookup [
+              load "/lookups/dtsrepoweredapp/app_map"
+              | fields app_name, appId
+            ], sourceField:appIdName, lookupField:app_name, fields:{appIdMapped = appId}
+          | fieldsAdd appId = arrayDistinct(
+              iCollectArray(
+                splitString(
+                  arrayConcat(appIdTagged, if(isNotNull(appIdMapped), array(lower(appIdMapped)), else: array()))[], ","
+                )[0]
+              )
+            )
+          | fieldsRemove appIdTagged, appIdName, appIdMapped`;
+
+          const SIGNAL_WINDOW_HOURS = 2;      // logs and metrics: recent data of tagged entities
+          const EVENT_WINDOW_HOURS = 24;      // events that carry the tag themselves
+          const LOG_SAMPLING = 100;           // 1-in-100 sample of logs: enough to see which entities log, far cheaper than a full scan
+
+          let CFG = null;   // run-time config, loaded in main()
+
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          // An empty LD token fails to parse, so an empty value is written as one space.
+          const clean = (v) => {
+            const s = (v === null || v === undefined) ? '' : String(v).replace(/[\r\n\t^]/g, ' ').trim();
+            return s === '' ? ' ' : s;
+          };
+
+          async function uploadLookup(meta, content, filename) {
+            const full = { skippedRecords: 0, autoFlatten: true, timezone: 'UTC', locale: 'en_US', overwrite: true, ...meta };
+            if (full.description && full.description.length > 500) full.description = full.description.slice(0, 497) + '...';   // the API allows at most 500 characters
+            const boundary = '----appcatalog' + Date.now() + Math.random().toString(36).slice(2);
+            const body =
+              '--' + boundary + '\r\n' +
+              'Content-Disposition: form-data; name="request"\r\n' +
+              'Content-Type: application/json\r\n\r\n' +
+              JSON.stringify(full) + '\r\n' +
+              '--' + boundary + '\r\n' +
+              'Content-Disposition: form-data; name="content"; filename="' + filename + '"\r\n' +
+              'Content-Type: application/octet-stream\r\n\r\n' +
+              content + '\r\n' +
+              '--' + boundary + '--\r\n';
+            const resp = await fetch('/platform/storage/resource-store/v1/files/tabular/lookup:upload', {
+              method: 'POST',
+              headers: { 'Content-Type': 'multipart/form-data; boundary=' + boundary },
+              body,
+            });
+            const text = await resp.text();
+            if (!resp.ok) throw new Error('Lookup upload of ' + meta.filePath + ' failed: ' + resp.status + ' ' + text);
+          }
+
+          async function runDql(rawQuery, maxResultRecords) {
+            const query = CFG ? applyAppConfig(rawQuery, CFG) : rawQuery;
+            const started = await queryExecutionClient.queryExecute({
+              body: { query, maxResultRecords, requestTimeoutMilliseconds: 55000 },
+            });
+            if (started.result) return started.result.records || [];
+            const requestToken = started.requestToken;
+            for (let i = 0; i < 200; i++) {
+              const p = await queryExecutionClient.queryPoll({ requestToken });
+              if (p.state === 'SUCCEEDED') return (p.result && p.result.records) || [];
+              if (p.state !== 'NOT_STARTED' && p.state !== 'RUNNING') throw new Error('DQL ended in state ' + p.state);
+              await sleep(400);
+            }
+            throw new Error('DQL poll timed out');
+          }
+
+          export default async function () {
+            const cfg = await loadAppConfig();
+            CFG = cfg;
+            const placeholdersCreated = await ensureLookups(['app_map', 'app_ids', 'entity_severity', 'critical_services']);
+            const SRC = cfg.text('sourcePath');
+            if (!/^\/lookups\/[A-Za-z0-9_\-./]+$/.test(SRC)) throw new Error('No source table is configured. Open the SRE maturity app, go to Settings, enter your lookup table under "Application catalog", and Save.');
+            let columns = {};
+            try { columns = JSON.parse(cfg.text('sourceColumns') || '{}'); } catch (e) { throw new Error('sourceColumns in ' + APP_CONFIG_PATH + ' is not valid JSON. Save the Settings page again.'); }
+            const idColumn = String(columns.appId || '').trim();
+            if (!idColumn) throw new Error('No column is mapped to the application ID. Open Settings and map one under "Application catalog".');
+            // More columns of the source table that also hold an identifier of the application. Entities may be tagged with the value of any of them.
+            let extraIdColumns = [];
+            try { extraIdColumns = JSON.parse(cfg.text('sourceIdColumns') || '[]'); } catch (e) { throw new Error('sourceIdColumns in ' + APP_CONFIG_PATH + ' is not valid JSON. Save the Settings page again.'); }
+            const idColumns = Array.from(new Set([idColumn, ...(Array.isArray(extraIdColumns) ? extraIdColumns : []).map((c) => String(c).trim()).filter(Boolean)]));
+            const WINDOW = 'now()-' + (/^\d+[hd]$/.test(cfg.text('activeWindow')) ? cfg.text('activeWindow') : '24h');
+            const ID_MAX = cfg.idMaxLength;
+            const PASS_THROUGH = cfg.text('passThrough').split(',').map((c) => c.trim()).filter(Boolean);
+            // Catalog columns in order: the fixed ones, then the pass-through columns (kept under their own names).
+            const OUT_COLUMNS = [...Object.values(FIELD_TO_OUT), ...PASS_THROUGH.filter((c) => !Object.values(FIELD_TO_OUT).includes(c))];
+            const ID_OUT = OUT_COLUMNS[0];
+            const sourceColumnFor = (outColumn) => {
+              const field = Object.keys(FIELD_TO_OUT).find((f) => FIELD_TO_OUT[f] === outColumn);
+              return field ? String(columns[field] || '').trim() : outColumn;   // pass-through columns keep their own name
+            };
+
+            // 1. Every application ID with live nodes, and how many nodes.
+            const tagKeys = Array.from(new Set([...cfg.tagKeys, cfg.cloudTagKey]));
+            const tagExprs = tagKeys.flatMap((k) => ['tags[`' + k + '`]', 'tags[`[Kubernetes]' + k + '`]']);
+            const activeQuery = [
+              'smartscapeNodes "*", from:' + WINDOW + ', to:now()',
+              '| fieldsAdd tagValue = coalesce(' + tagExprs.join(', ') + ')',
+              '| filter isNotNull(tagValue)',
+              '| fieldsAdd appId = lower(trim(arrayFirst(splitString(replaceString(replaceString(replaceString(toString(tagValue), "[", ""), "]", ""), "\\"", ""), ","))))',
+              '| filter appId != "" and stringLength(appId) <= ' + ID_MAX,
+              '| summarize nodes = count(), by:{appId}',
+            ].join('\n');
+            const active = await runDql(activeQuery, 20000);
+            const nodesById = new Map(active.map((r) => [String(r.appId).toLowerCase(), Number(r.nodes) || 0]));
+
+            // 1b. The other kinds of data, per application ID. A signal whose query fails (for example an entity type this tenant lacks)
+            //     is reported and left out of the test rather than treated as zero; if none works the run stops (see below).
+            const signalErrors = {};
+            const safe = async (name, fn) => {
+              try { return await fn(); } catch (e) { signalErrors[name] = String(e && e.message ? e.message : e).slice(0, 200); return null; }
+            };
+            const idCap = ' and stringLength(appId) <= ' + ID_MAX;
+            const hostFilter = 'fetch dt.entity.host\n| limit 100000\n| filter lifetime[end] > asTimestamp(now()-' + SIGNAL_WINDOW_HOURS + 'h)';
+            // entity id -> application IDs, for the tagged services and hosts
+            const entityRows = await safe('entities', () => runDql([
+              'fetch dt.entity.service',
+              APP_ID_FROM_ENTITY_TAGS,
+              '| expand appId',
+              '| filter isNotNull(appId)' + idCap,
+              '| fields id, appId',
+              '| append [',
+              hostFilter,
+              APP_ID_FROM_ENTITY_TAGS,
+              '| expand appId',
+              '| filter isNotNull(appId)' + idCap,
+              '| fields id, appId',
+              ']',
+            ].join('\n'), 200000));
+            const entitiesByApp = new Map();
+            for (const r of entityRows || []) {
+              const app = String(r.appId || '').trim().toLowerCase();
+              if (!app) continue;
+              if (!entitiesByApp.has(app)) entitiesByApp.set(app, new Set());
+              entitiesByApp.get(app).add(String(r.id));
+            }
+            const idsOf = (rows, fields) => new Set((rows || []).flatMap((r) => fields.map((f) => r[f])).filter((v) => v !== null && v !== undefined && v !== '').map(String));
+            // entities that wrote logs / reported metrics recently
+            const logRows = await safe('logs', () => runDql('fetch logs, from:now()-' + SIGNAL_WINDOW_HOURS + 'h, samplingRatio:' + LOG_SAMPLING + '\n| summarize n = count(), by:{svc = `dt.entity.service`, host = `dt.entity.host`}', 200000));
+            const loggedIds = logRows ? idsOf(logRows, ['svc', 'host']) : null;
+            const metricRows = await safe('metrics', async () => [
+              ...(await runDql('timeseries n = sum(dt.service.request.count), by:{svc = dt.entity.service}, from:now()-' + SIGNAL_WINDOW_HOURS + 'h\n| fields svc', 200000)),
+              ...(await runDql('timeseries c = avg(dt.host.cpu.usage), by:{host = dt.entity.host}, from:now()-' + SIGNAL_WINDOW_HOURS + 'h\n| fields host', 200000)),
+            ]);
+            const metricIds = metricRows ? idsOf(metricRows, ['svc', 'host']) : null;
+            // events that carry the application ID under one of the tag keys
+            const eventRows = await safe('events', () => runDql([
+              'fetch events, from:now()-' + EVENT_WINDOW_HOURS + 'h',
+              '| fieldsAdd tagValue = coalesce(' + cfg.tagKeys.map((k) => '`' + k + '`').join(', ') + ')',
+              '| filter isNotNull(tagValue)',
+              '| fieldsAdd appId = lower(trim(arrayFirst(splitString(replaceString(replaceString(replaceString(toString(tagValue), "[", ""), "]", ""), "\\"", ""), ","))))',
+              '| filter appId != ""' + idCap,
+              '| summarize n = count(), by:{appId}',
+            ].join('\n'), 50000));
+            const eventsByApp = new Map((eventRows || []).map((r) => [String(r.appId).toLowerCase(), Number(r.n) || 0]));
+            const available = { entities: !!entityRows, logs: !!loggedIds && !!entityRows, metrics: !!metricIds && !!entityRows, events: !!eventRows };
+            if (Object.keys(signalErrors).length) console.log('Data-presence signals left out of the test: ' + JSON.stringify(signalErrors));
+            if (!Object.values(available).some(Boolean)) {
+              throw new Error('None of the data-presence queries worked (' + JSON.stringify(signalErrors) + '); keeping the existing ' + DST + '.');
+            }
+            // Data found for a set of identifiers of ONE application (the primary and its alternates); entities are counted once.
+            const dataFor = (ids) => {
+              const entityIds = new Set(ids.flatMap((id) => [...(entitiesByApp.get(id) || [])]));
+              const among = (set) => (set ? [...entityIds].filter((e) => set.has(e)).length : 0);
+              return {
+                nodes: ids.reduce((n, id) => n + (nodesById.get(id) || 0), 0),
+                entities: available.entities ? entityIds.size : 0,
+                logs: available.logs ? among(loggedIds) : 0,
+                metrics: available.metrics ? among(metricIds) : 0,
+                events: available.events ? ids.reduce((n, id) => n + (eventsByApp.get(id) || 0), 0) : 0,
+              };
+            };
+            const hasOtherData = (d) => d.entities > 0 || d.logs > 0 || d.metrics > 0 || d.events > 0;
+            const DATA_COLUMNS = ['nodes', 'entities', 'logs', 'metrics', 'events'];
+            // The other identifiers of the same application (comma separated, a space when there are none).
+            const ID_META_COLUMNS = ['alt_ids'];
+
+            // 2. The source table, normalised to the app's columns and kept where its application ID is on a Smartscape node and has other data.
+            const source = await runDql('load "' + SRC + '"\n| limit 50000', 50000);
+            // Pass 1: the identifiers of every source row, in column order; a row's first non-empty value is its primary ID.
+            const rowsIds = source.map((r) => {
+              const ids = [];
+              for (const column of idColumns) {
+                const raw = r[column];
+                const id = String(raw === undefined || raw === null ? '' : raw).trim().toLowerCase();
+                if (id && !ids.includes(id)) ids.push(id);
+              }
+              return ids;
+            });
+            const primaries = new Set(rowsIds.filter((ids) => ids.length).map((ids) => ids[0]));
+            const claimed = new Set();     // identifiers already given to an earlier row (the first row wins)
+            const lines = [];
+            const aliasRows = [];
+            let duplicates = 0;
+            let noId = 0;
+            let noSmartscape = 0;
+            let noOtherData = 0;
+            source.forEach((r, index) => {
+              const ids = rowsIds[index];
+              if (!ids.length) { noId++; return; }
+              const primary = ids[0];
+              if (claimed.has(primary)) { duplicates++; return; }
+              // Alternates must not shadow another application's primary ID, nor an ID an earlier row already owns.
+              const alts = ids.slice(1).filter((id) => !primaries.has(id) && !claimed.has(id));
+              const mine = [primary, ...alts];
+              const data = dataFor(mine);
+              if (!(data.nodes > 0)) { noSmartscape++; return; }
+              if (!hasOtherData(data)) { noOtherData++; return; }
+              mine.forEach((id) => claimed.add(id));
+              const cells = OUT_COLUMNS.map((c) => {
+                if (c === ID_OUT) return primary;
+                const from = sourceColumnFor(c);
+                return clean(from ? r[from] : '');
+              });
+              lines.push([...cells.map(clean), clean(alts.join(',')), ...DATA_COLUMNS.map((c) => String(data[c]))].join(D));
+              for (const alt of alts) aliasRows.push(alt + D + primary);
+            });
+            lines.sort();
+            aliasRows.sort();
+
+            // A 0-row lookup exposes no columns, which breaks every query that loads it. If nothing is active (for example
+            // the Smartscape query returned nothing), stop and keep the previous table rather than empty it.
+            if (lines.length === 0) {
+              throw new Error('No source application ID is on a Smartscape node and has other data (' + active.length + ' IDs on nodes, ' + source.length + ' source rows, signals unavailable: ' + JSON.stringify(signalErrors) + '); keeping the existing ' + DST + '.');
+            }
+
+            // 3a. The alias table: alternate ID -> primary ID. Always written (a placeholder row when there are no alternates) so that the
+            //     queries that read it never fail on a missing table.
+            await uploadLookup({
+              filePath: ALIAS_PATH,
+              displayName: 'Application ID aliases',
+              description: 'Alternate identifier -> primary identifier of an application, written by the "DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb" workflow. Queries use it to count data tagged with an alternate ID under the primary one.',
+              lookupField: 'alias_id',
+              skippedRecords: 1,
+              parsePattern: "LD:alias_id '^' LD:appId",
+            }, 'alias_id^appId\n' + (aliasRows.length ? aliasRows : ['__none__' + D + '__none__']).join('\n') + '\n', 'app_ids');
+
+            // 3. Publish the catalog. The header line is dropped on parse (it cannot match the pattern), so skippedRecords is 0.
+            const header = [...OUT_COLUMNS, ...ID_META_COLUMNS, ...DATA_COLUMNS].join(D);
+            const content = header + '\n' + lines.join('\n') + '\n';
+            await uploadLookup({
+              filePath: DST,
+              displayName: 'Application catalog (applications with data only)',
+              // The upload API rejects descriptions over 500 characters.
+              description: 'Applications of ' + SRC + ' that are on a Smartscape node and have other data in Grail, columns normalised for the SRE app. Built by the "DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb" workflow. alt_ids: the other identifiers of the application (see /lookups/dtsrepoweredapp/app_ids). nodes, entities, logs, metrics, events: data found per kind.',
+              lookupField: ID_OUT,
+              parsePattern: [...OUT_COLUMNS, ...ID_META_COLUMNS, ...DATA_COLUMNS].map((c) => (DATA_COLUMNS.includes(c) ? 'INT:' + c : 'LD:' + c)).join(" '^' "),
+            }, content, 'cmdb');
+
+            console.log('Catalog written: ' + lines.length + ' catalog rows from ' + source.length + ' source rows (identifier columns: ' + idColumns.join(', ') + '); aliases ' + aliasRows.length + ', rows not on Smartscape ' + noSmartscape + ', with no other data ' + noOtherData + ', duplicates skipped ' + duplicates + ', without any ID ' + noId + '; signals used ' + Object.keys(available).filter((k) => available[k]).join(', '));
+            return {
+              sourceRows: source.length,
+              activeIdsInTenant: active.length,
+              kept: lines.length,
+              identifierColumns: idColumns,
+              aliasesWritten: aliasRows.length,
+              rowsNotOnSmartscape: noSmartscape,
+              rowsWithNoOtherData: noOtherData,
+              duplicatesSkipped: duplicates,
+              rowsWithoutId: noId,
+              placeholderLookupsCreated: placeholdersCreated,
+              signalsUsed: Object.keys(available).filter((k) => available[k]),
+              signalErrors,
+              bytes: content.length,
+            };
+          }
+      action: dynatrace.automations:run-javascript
+      position:
+        x: 0
+        y: 1
+      conditions:
+        states: {}
+      description: Normalise the source table to the app's columns, keep applications with live
+        Smartscape nodes, upload the catalog lookup
+      predecessors: []

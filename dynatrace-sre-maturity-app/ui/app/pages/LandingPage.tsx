@@ -2,6 +2,8 @@ import React, { useMemo } from "react";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Heading, Paragraph } from "@dynatrace/strato-components/typography";
 import { APP_VERSION } from "../version";
+import { getAppName } from "@dynatrace-sdk/app-environment";
+import { COMPANY_NAME, COMPANY_LOGO_URL, APP_ID_LABEL } from "../settings/appSettings";
 
 // Dynatrace brand palette from POTX template
 const brand = {
@@ -44,7 +46,7 @@ const pillars = [
       "Golden signal SLIs defined (latency, errors, traffic, saturation)",
       "Service-level SLOs created with targets",
       "Error budget and burn rate tracking enabled",
-      "SLO dashboards published by AppCI / business capability",
+      `SLO dashboards published by ${APP_ID_LABEL} / business capability`,
       "SRE assessment scores available in ARD",
     ],
     dynatrace: "SLO Management, Error Budget Tracking, Dashboards, Service Metrics",
@@ -321,7 +323,7 @@ function EnterpriseBadge() {
               @keyframes dotPulse3 { 0%, 80%, 100% { opacity: 0.15; } 60% { opacity: 0.8; } }
             `}</style>
             <div style={{ fontSize: 14, fontWeight: 700, color: "rgba(255,255,255,0.35)", letterSpacing: 1, marginBottom: 12, lineHeight: 1.5, animation: "shimmer 2s ease-in-out infinite" }}>
-              Computing United Airlines<br />SRE Maturity Score...
+              Computing {COMPANY_NAME}<br />SRE Maturity Score...
             </div>
             <div style={{ display: "flex", justifyContent: "center", gap: 10 }}>
               {[1, 2, 3].map((n) => (
@@ -337,7 +339,7 @@ function EnterpriseBadge() {
         ) : (
           <>
             <div style={{ fontSize: 10, fontWeight: 700, color: "rgba(255,255,255,0.4)", letterSpacing: 1.5, marginBottom: 6 }}>
-              UNITED AIRLINES ENTERPRISE MATURITY
+              {COMPANY_NAME.toUpperCase()} ENTERPRISE MATURITY
             </div>
             <div style={{
               fontSize: 72, fontWeight: 900, color, lineHeight: 1,
@@ -410,9 +412,9 @@ export const LandingPage = () => {
 
         </div>
 
-        {/* United globe — blended directly into the dark background */}
-        <img
-          src="./assets/united-globe-white.png"
+        {/* Customer logo (Settings → Organization) — blended directly into the dark background */}
+        {COMPANY_LOGO_URL && <img
+          src={COMPANY_LOGO_URL}
           alt=""
           style={{
             position: "absolute",
@@ -427,7 +429,7 @@ export const LandingPage = () => {
             maskImage: "linear-gradient(to right, transparent 0%, transparent 10%, black 50%, black 100%)",
             WebkitMaskImage: "linear-gradient(to right, transparent 0%, transparent 10%, black 50%, black 100%)",
           }}
-        />
+        />}
 
         {/* Enterprise maturity badge overlaid on the right */}
         <EnterpriseBadge />
@@ -586,7 +588,7 @@ export const LandingPage = () => {
           background: `linear-gradient(90deg, ${brand.accent1}, ${brand.accent2}, ${brand.accent3}, ${brand.accent4}, ${brand.accent5}, ${brand.accent6})`,
         }} />
         <Paragraph style={{ color: "rgba(255,255,255,0.35)", fontSize: 12 }}>
-          DynatracePoweredSRE — Built by David Beran with Dynatrace App Toolkit (version {APP_VERSION})
+          {getAppName()} — Built by David Beran with Dynatrace App Toolkit (version {APP_VERSION})
         </Paragraph>
       </div>
     </Flex>

@@ -1,0 +1,5 @@
+appId,entity_name,severity,business_impact
+abc,/api/payments/authorize,critical,revenue
+abc,/api/auth/token,high,security
+xyz,/api/claims/submit,critical,regulatory
+xyz,/api/members/search,high,member-experience

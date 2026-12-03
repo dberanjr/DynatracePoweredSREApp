@@ -2,11 +2,13 @@ import React, { useRef } from "react";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Paragraph } from "@dynatrace/strato-components/typography";
 import { ProgressCircle } from "@dynatrace/strato-components-preview/content";
-import { useDql } from "@dynatrace-sdk/react-hooks";
+import { useDql } from "../hooks/useDql";
 import { RefreshOverlay } from "./RefreshOverlay";
 
+import { APP_ID_FIELD, LOAD, APP_ID_LABEL } from "../settings/appSettings";
+import { PROFILE_FIELDS, PROFILE_SELECT, profileValue, tierChipColor, tierInfo } from "../settings/profile";
 interface Props {
-  appCI: string;
+  appId: string;
 }
 
 function getCriticalityColor(criticality: string): string {
@@ -62,32 +64,25 @@ function Chip({ label, value, valueColor }: { label: string; value: string; valu
   );
 }
 
-const PROFILE_LOOKUP = (appCI: string) =>
-  `load "/lookups/dynatrace/cmdb_appci_owner_mapping"
-| filter lower(applicationci) == lower("${appCI}")
-| fields
-    name,
-    applicationci,
-    business_criticality,
-    operational_status,
-    \`managed_by.u_managing_director\`,
-    owned_by,
-    support_group`;
+const PROFILE_LOOKUP = (appId: string) =>
+  `${LOAD.cmdb}
+| filter lower(${APP_ID_FIELD}) == lower("${appId}")
+| fields ${PROFILE_SELECT}`;
 
-const PROFILE_FALLBACK = (appCI: string) =>
+const PROFILE_FALLBACK = (appId: string) =>
   `fetch bizevents, from:now()-48h
 | filter event.type == "workflow.import.servicenow.appci"
-| filter lower(applicationci) == lower("${appCI}")
+| filter lower(${APP_ID_FIELD}) == lower("${appId}")
 | sort timestamp desc
 | limit 1`;
 
-export const AppContextBanner = ({ appCI }: Props) => {
+export const AppContextBanner = ({ appId }: Props) => {
   const { data: lookupData, isLoading: lookupLoading, error: lookupError } = useDql({
-    query: PROFILE_LOOKUP(appCI),
+    query: PROFILE_LOOKUP(appId),
   });
 
   const { data: fallbackData, isLoading: fallbackLoading } = useDql({
-    query: lookupError ? PROFILE_FALLBACK(appCI) : "data record(skip = true) | limit 0",
+    query: lookupError ? PROFILE_FALLBACK(appId) : "data record(skip = true) | limit 0",
   });
 
   const data = lookupError ? fallbackData : lookupData;
@@ -119,12 +114,7 @@ export const AppContextBanner = ({ appCI }: Props) => {
 
   const r = (currentRecord || cacheRef.current) as Record<string, unknown>;
   const name = String(r.name || r.ciname || "");
-  const appci = String(r.applicationci || appCI);
-  const criticality = String(r.business_criticality || r.tier || "\u2014");
-  const status = String(r.operational_status || r.install_status || r.u_operational_status || "In Production");
-  const director = String(r["managed_by.u_managing_director"] || r.app_owner_name || "\u2014");
-  const owner = String(r.owned_by || r.app_owner_name || "\u2014");
-  const supportGroup = String(r.support_group || r.assignment_group || r.u_support_group || "\u2014");
+  const shownId = String(r[APP_ID_FIELD] || appId);
 
   return (
     <RefreshOverlay isRefreshing={isRefreshing}>
@@ -145,7 +135,7 @@ export const AppContextBanner = ({ appCI }: Props) => {
         }}>
           <div style={{ fontSize: 10, fontWeight: 600, color: "rgba(255,255,255,0.6)", letterSpacing: 0.5, textTransform: "uppercase" }}>Application</div>
           <div style={{ fontSize: 20, fontWeight: 800, color: "#fff", lineHeight: 1.3, marginTop: 3 }}>
-            {name || appci.toUpperCase()}
+            {name || appId.toUpperCase()}
           </div>
         </div>
         <div style={{
@@ -154,19 +144,22 @@ export const AppContextBanner = ({ appCI }: Props) => {
           borderRadius: 8,
           border: "3px solid #1A2440",
         }}>
-          <div style={{ fontSize: 10, fontWeight: 600, color: "rgba(255,255,255,0.6)", letterSpacing: 0.5, textTransform: "uppercase" }}>AppCI</div>
+          <div style={{ fontSize: 10, fontWeight: 600, color: "rgba(255,255,255,0.6)", letterSpacing: 0.5, textTransform: "uppercase" }}>{APP_ID_LABEL}</div>
           <div style={{ fontSize: 20, fontWeight: 800, color: "#fff", lineHeight: 1.3, marginTop: 3 }}>
-            {appci.toUpperCase()}
+            {shownId.toUpperCase()}
           </div>
         </div>
       </div>
       {/* Bottom row: Details */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8 }}>
-        <Chip label="Criticality" value={criticality} valueColor={getCriticalityColor(criticality)} />
-        <Chip label="Status" value={status} valueColor={getStatusColor(status)} />
-        <Chip label="Managing Director" value={director} />
-        <Chip label="Owner" value={owner} />
-        <Chip label="Support Group" value={supportGroup} />
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(PROFILE_FIELDS.length, 1)}, 1fr)`, gap: 8 }}>
+        {PROFILE_FIELDS.map((f) => {
+          const raw = profileValue(r, f);
+          if (f.key === "tier") {
+            return <Chip key={f.key} label={f.bannerLabel} value={raw ? tierInfo(raw).label : "\u2014"} valueColor={tierChipColor(raw, "light") ?? getCriticalityColor(raw)} />;
+          }
+          if (f.key === "status") return <Chip key={f.key} label={f.bannerLabel} value={raw || "\u2014"} valueColor={getStatusColor(raw)} />;
+          return <Chip key={f.key} label={f.bannerLabel} value={raw || "\u2014"} />;
+        })}
       </div>
       {error && (
         <div style={{ fontSize: 10, color: "rgba(0,0,0,0.3)", marginTop: 6, paddingLeft: 14 }}>

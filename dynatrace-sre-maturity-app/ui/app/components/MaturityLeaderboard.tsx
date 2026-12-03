@@ -2,460 +2,30 @@ import React, { useMemo, useEffect } from "react";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Heading, Paragraph } from "@dynatrace/strato-components/typography";
 import { ProgressCircle } from "@dynatrace/strato-components-preview/content";
-import { useDql, useAppFunction } from "@dynatrace-sdk/react-hooks";
+import { useDql, useAppFunction } from "../hooks/useDql";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
+import { COMPANY_NAME } from "../settings/appSettings";
+import { BULK_L1_QUERY, BULK_L2_QUERY, BULK_L3_QUERY, BULK_L4_QUERY, BULK_L5_QUERY } from "../queries/maturityQueries";
 
-// ── Bulk L1 query: per-app observability signals (matches scorecard L1 logic) ──
-// Checks: hosts, services, logs, smartscape(=services), k8s, cloud, rum/synthetics → 7 max
-// FIXED (2026-08-29): Cloud was entirely missing (no smartscapeNodes lookup at all)
-// and RUM/Synthetics was a hardcoded +0 — both real, computable signals that this
-// query simply never fetched, so the leaderboard undercounted L1 for every app.
-// Mirrors l1Query in ScorecardsPage.tsx; keep the two in sync.
-const BULK_L1_QUERY = `fetch dt.entity.service
-| fieldsAdd applicationci = arrayDistinct(
-    iCollectArray(
-      splitString(
-        arrayRemoveNulls(
-          iCollectArray(
-            if(matchesPhrase(tags[], "*applicationci*"), lower(tags[]))
-          )
-        )[], ":"
-      )[1]
-    )
-  )
-| fieldsAdd applicationci = arrayDistinct(
-    iCollectArray(splitString(applicationci[], ",")[0])
-  )
-| expand applicationci
-| filter stringLength(applicationci) <= 3
-| summarize serviceCount = count(), by:{applicationci}
-| lookup [
-    fetch dt.entity.host
-    | limit 100000
-    | filter lifetime[end] > asTimestamp(now()-2h)
-    | fieldsAdd applicationci = arrayDistinct(
-        iCollectArray(
-          splitString(
-            arrayRemoveNulls(
-              iCollectArray(
-                if(matchesPhrase(tags[], "*applicationci*"), lower(tags[]))
-              )
-            )[], ":"
-          )[1]
-        )
-      )
-    | fieldsAdd applicationci = arrayDistinct(
-        iCollectArray(splitString(applicationci[], ",")[0])
-      )
-    | expand applicationci
-    // PaaS-injected hosts (ECS Fargate, EKS Fargate, etc.) never get a
-    // monitoringMode value — PaaS OneAgent has no partial mode, it's always
-    // full-stack or not present at all — so a null mode here still counts.
-    | summarize
-        hostCount = count(),
-        fullStackCount = countIf(monitoringMode == "FULL_STACK" or isNull(monitoringMode)),
-        by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{hostCount, fullStackCount}
-| lookup [
-    fetch dt.entity.cloud_application
-    | fieldsAdd applicationci = arrayDistinct(
-        iCollectArray(
-          splitString(
-            arrayRemoveNulls(
-              iCollectArray(
-                if(matchesPhrase(tags[], "*applicationci*"), lower(tags[]))
-              )
-            )[], ":"
-          )[1]
-        )
-      )
-    | fieldsAdd applicationci = arrayDistinct(
-        iCollectArray(splitString(applicationci[], ",")[0])
-      )
-    | expand applicationci
-    | summarize k8sCount = count(), by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{k8sCount}
-| lookup [
-    smartscapeNodes K8S_DAEMONSET
-    | filter matchesPhrase(k8s.workload.name, "oneagent") and not matchesPhrase(k8s.workload.name, "csi-driver")
-    | fieldsAdd applicationci = lower(splitString(k8s.cluster.name, "-")[0])
-    | parse k8s.object, "JSON:config"
-    | fieldsAdd
-        component = \`tags:k8s.labels\`[\`app.kubernetes.io/component\`],
-        desired = toLong(config[status][desiredNumberScheduled]),
-        ready = toLong(config[status][numberReady])
-    | summarize
-        cloudNativeOperatorHealthy = countIf(component == "cloudnativefullstack" and desired > 0 and ready == desired),
-        by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{cloudNativeOperatorHealthy}
-| lookup [
-    timeseries reqs = sum(dt.service.request.count), by:{k8s.cluster.name}, from:now()-2h
-    | fieldsAdd applicationci = lower(splitString(k8s.cluster.name, "-")[0]),
-        total = arraySum(reqs)
-    | summarize k8sScopedTracing = sum(total), by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{k8sScopedTracing}
-| lookup [
-    fetch logs, samplingRatio:1000, from:now()-2h
-    | filter isNotNull(k8s.cluster.name)
-    | fieldsAdd applicationci = lower(splitString(k8s.cluster.name, "-")[0])
-    | summarize k8sScopedLogs = count(), by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{k8sScopedLogs}
-| lookup [
-    fetch logs, samplingRatio:1000
-    | filter isNotNull(applicationci)
-    | summarize logCount = count(), by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{logCount}
-| lookup [
-    smartscapeNodes "AWS*"
-    | fieldsFlatten \`tags:aws\`, fields:{ApplicationCI}
-    | append [
-        smartscapeNodes "AZURE*"
-        | fieldsFlatten \`tags:azure\`, fields:{ApplicationCI}
-      ]
-    | append [
-        smartscapeNodes "GCP*"
-        | fieldsFlatten \`tags:gcp_labels\`, fields:{ApplicationCI}
-      ]
-    | filter isNotNull(ApplicationCI)
-    | fieldsAdd applicationci = lower(ApplicationCI)
-    | summarize cloudCount = count(), by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{cloudCount}
-| lookup [
-    fetch dt.entity.application, from:now()-1000d
-    | fieldsAdd applicationci = arrayDistinct(
-        iCollectArray(
-          splitString(
-            arrayRemoveNulls(
-              iCollectArray(
-                if(matchesPhrase(tags[], "*applicationci*"), lower(tags[]))
-              )
-            )[], ":"
-          )[1]
-        )
-      )
-    | fieldsAdd applicationci = arrayDistinct(
-        iCollectArray(splitString(applicationci[], ",")[0])
-      )
-    | expand applicationci
-    | fieldsAdd rumActive = if(lifetime[end] > now()-7d, true, else: false)
-    | summarize rumCount = countIf(rumActive == true), by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{rumCount}
-| lookup [
-    fetch dt.entity.synthetic_test
-    | fieldsAdd applicationci = arrayDistinct(
-        iCollectArray(
-          splitString(
-            arrayRemoveNulls(
-              iCollectArray(
-                if(matchesPhrase(tags[], "*applicationci*"), lower(tags[]))
-              )
-            )[], ":"
-          )[1]
-        )
-      )
-    | fieldsAdd applicationci = arrayDistinct(
-        iCollectArray(splitString(applicationci[], ",")[0])
-      )
-    | expand applicationci
-    | summarize synCount = count(), by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{synCount}
-| fieldsAdd
-    hostCount = if(isNull(hostCount), 0, else: hostCount),
-    serviceCount = if(isNull(serviceCount), 0, else: serviceCount),
-    k8sCount = if(isNull(k8sCount), 0, else: k8sCount),
-    cloudNativeOperatorHealthy = if(isNull(cloudNativeOperatorHealthy), 0, else: cloudNativeOperatorHealthy),
-    k8sScopedTracing = if(isNull(k8sScopedTracing), 0, else: k8sScopedTracing),
-    k8sScopedLogs = if(isNull(k8sScopedLogs), 0, else: k8sScopedLogs),
-    logCount = if(isNull(logCount), 0, else: logCount),
-    cloudCount = if(isNull(cloudCount), 0, else: cloudCount),
-    rumCount = if(isNull(rumCount), 0, else: rumCount),
-    synCount = if(isNull(synCount), 0, else: synCount)
-| fieldsAdd k8sHealthy = cloudNativeOperatorHealthy > 0 and k8sScopedTracing > 0 and k8sScopedLogs > 0
-| fieldsAdd l1Score =
-    if(hostCount > 0, 1, else: 0)
-    + if(serviceCount > 0, 1, else: 0)
-    + if(logCount > 0, 1, else: 0)
-    + if(serviceCount > 0, 1, else: 0)
-    + if(k8sCount == 0 or k8sHealthy, 1, else: 0)
-    + 1
-    + if(rumCount > 0 or synCount > 0, 1, else: 0)
-| fields applicationci, l1Score, serviceCount, hostCount, k8sCount, logCount`;
 
-// ── Bulk L2: per-app measured reliability signals ──
-// Checks: golden signals, SLOs, guardians, dashboards, SRE assessment, critical services → 6 max
-// FIXED (2026-08-29): SLOs and Guardians were both hardcoded +0 despite being plain
-// DQL lookups (no REST call needed) — trivial to add, previously just never wired.
-// Critical Services Tagged is new: see /lookups/critical_services in ScorecardsPage.tsx.
-// Mirrors l2Query in ScorecardsPage.tsx; keep the two in sync.
-const BULK_L2_QUERY = `fetch dt.entity.service
-| fieldsAdd applicationci = arrayDistinct(
-    iCollectArray(
-      splitString(
-        arrayRemoveNulls(
-          iCollectArray(
-            if(matchesPhrase(tags[], "*applicationci*"), lower(tags[]))
-          )
-        )[], ":"
-      )[1]
-    )
-  )
-| fieldsAdd applicationci = arrayDistinct(
-    iCollectArray(splitString(applicationci[], ",")[0])
-  )
-| expand applicationci
-| filter stringLength(applicationci) <= 3
-| summarize serviceCount = count(), by:{applicationci}
-| lookup [
-    fetch bizevents, from:now()-24h
-    | filter event.type == "workflow.summary.dashboard"
-    | fieldsAdd dashAppci = lower(splitString(name, " :")[0])
-    | filter isNotNull(dashAppci)
-    | filter stringLength(dashAppci) <= 3
-    | summarize dashboardCount = count(), by:{dashAppci}
-    | fieldsRename applicationci = dashAppci
-  ], sourceField:applicationci, lookupField:applicationci, fields:{dashboardCount}
-| lookup [
-    fetch bizevents, from:now()-24h
-    | filter event.type == "workflow.import.servicenow.appci"
-    | fieldsAdd applicationci = lower(applicationci)
-    | filter isNotNull(tier)
-    | summarize hasTier = count(), by:{applicationci}
-  ], sourceField:applicationci, lookupField:applicationci, fields:{hasTier}
-| lookup [
-    load "/lookups/slo"
-    | fieldsAdd appci = lower(substring(slo, from:0, to:3))
-    | summarize sloCount = count(), by:{appci}
-  ], sourceField:applicationci, lookupField:appci, fields:{sloCount}
-| lookup [
-    load "/lookups/guardians"
-    | fieldsAdd appci = lower(appci)
-    | summarize guardianCount = count(), by:{appci}
-  ], sourceField:applicationci, lookupField:appci, fields:{guardianCount}
-| lookup [
-    load "/lookups/critical_services"
-    | fieldsAdd appci = lower(appci)
-    | summarize criticalCount = count(), resolved = countIf(entity_ids != "-"), by:{appci}
-  ], sourceField:applicationci, lookupField:appci, fields:{criticalCount, resolved}
-| fieldsAdd
-    dashboardCount = if(isNull(dashboardCount), 0, else: dashboardCount),
-    hasTier = if(isNull(hasTier), 0, else: hasTier),
-    sloCount = if(isNull(sloCount), 0, else: sloCount),
-    guardianCount = if(isNull(guardianCount), 0, else: guardianCount),
-    criticalCount = if(isNull(criticalCount), 0, else: criticalCount),
-    resolved = if(isNull(resolved), 0, else: resolved)
-| fieldsAdd l2Score =
-    if(serviceCount > 0, 1, else: 0)
-    + if(sloCount > 0, 1, else: 0)
-    + if(guardianCount > 0, 1, else: 0)
-    + if(dashboardCount > 0, 1, else: 0)
-    + if(hasTier > 0, 1, else: 0)
-    + if(resolved > 0 or criticalCount == 0, 1, else: 0)
-| fields applicationci, l2Score`;
 
-// ── Bulk L3: per-app AI ops signals ──
-// Checks: causal AI, CI/CD, ITSM routing, runbooks(0 — needs the Documents API,
-// which is per-app only via app function), alert noise, root cause, DORA → 7 max.
-// FIXED (2026-08-28): this previously returned a hardcoded l3Score = 0 for every
-// app — the comment claimed Davis auth was missing, but the L3 scorecard queries
-// dt.davis.problems successfully, so the leaderboard's L3 column was simply blank
-// for all 563 applications. Mirrors l3Query in ScorecardsPage.tsx.
-//
-// Runbooks Linked is NOT computed in this DQL query — the Documents API it
-// depends on has no Grail equivalent. FIXED (2026-08-29): it's no longer a
-// permanent 0 either. getAllRunbookCounts (a bulk sibling of the modal's
-// getRunbookDetail) reads the Documents API once for every AppCI in the
-// tenant, and its result is merged into l3Score client-side, below.
-const BULK_L3_QUERY = `fetch dt.entity.service
-| fieldsAdd applicationci = arrayDistinct(
-    iCollectArray(
-      splitString(
-        arrayRemoveNulls(
-          iCollectArray(
-            if(matchesPhrase(tags[], "*applicationci*"), lower(tags[]))
-          )
-        )[], ":"
-      )[1]
-    )
-  )
-| fieldsAdd applicationci = arrayDistinct(
-    iCollectArray(splitString(applicationci[], ",")[0])
-  )
-| expand applicationci
-| filter stringLength(applicationci) <= 3
-| summarize svcCount = count(), by:{applicationci}
-| lookup [
-    fetch dt.davis.problems, from:now()-7d
-    | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)
-    | fieldsAdd appci = splitString(splitString(toString(entity_tags), "applicationci:")[1], "\\"")[0]
-    | filter isNotNull(appci)
-    | fieldsAdd eventCount = arraySize(dt.davis.event_ids)
-    | fieldsAdd isCausal = matchesValue(event.category, array("ERROR", "SLOWDOWN")) and eventCount > 1
-    | fieldsAdd isNoise = eventCount == 1 and matchesValue(event.category, array("AVAILABILITY", "RESOURCE_CONTENTION", "CUSTOM_ALERT", "MONITORING_UNAVAILABLE"))
-    | summarize
-        total7d = count(),
-        causalTotal = countIf(isCausal),
-        causalWithCause = countIf(isCausal and isNotNull(root_cause_entity_id)),
-        noiseTotal = countIf(isNoise),
-        by:{appci}
-  ], sourceField:applicationci, lookupField:appci, fields:{total7d, causalTotal, causalWithCause, noiseTotal}
-| lookup [
-    fetch events, from:now()-30d
-    | filter event.type == "CUSTOM_DEPLOYMENT"
-    | filter isNotNull(application_ci)
-    | summarize deployTotal = count(), by:{appci = lower(application_ci)}
-  ], sourceField:applicationci, lookupField:appci, fields:{deployTotal}
-| lookup [
-    fetch dt.system.events, from:now()-30d
-    | filter event.provider == "AUTOMATION_ENGINE"
-    | filter event.kind == "WORKFLOW_EVENT" and event.type == "WORKFLOW_EXECUTION"
-    | filter matchesValue(\`dt.automation_engine.workflow.title\`, "* Production Dynatrace Alerts")
-    | fieldsAdd wfAppci = lower(arrayFirst(splitString(\`dt.automation_engine.workflow.title\`, " ")))
-    | summarize itsmWorkflows = countDistinct(\`dt.automation_engine.workflow.id\`), by:{wfAppci}
-  ], sourceField:applicationci, lookupField:wfAppci, fields:{itsmWorkflows}
-| fieldsAdd
-    total7d = if(isNull(total7d), 0, else: total7d),
-    causalTotal = if(isNull(causalTotal), 0, else: causalTotal),
-    causalWithCause = if(isNull(causalWithCause), 0, else: causalWithCause),
-    noiseTotal = if(isNull(noiseTotal), 0, else: noiseTotal),
-    deployTotal = if(isNull(deployTotal), 0, else: deployTotal),
-    itsmWorkflows = if(isNull(itsmWorkflows), 0, else: itsmWorkflows)
-| fieldsAdd noisePct = if(total7d > 0, round(toDouble(noiseTotal) * 100.0 / toDouble(total7d), decimals:0), else: 0.0)
-| fieldsAdd rootCausePct = if(causalTotal > 0, round(toDouble(causalWithCause) * 100.0 / toDouble(causalTotal), decimals:0), else: 0.0)
-| fieldsAdd l3Score =
-    if(causalTotal > 0, 1, else: 0)
-    + if(deployTotal > 0, 1, else: 0)
-    + if(itsmWorkflows > 0, 1, else: 0)
-    + 0
-    + if(total7d == 0 or noisePct <= 50, 1, else: 0)
-    + if(causalTotal == 0 or rootCausePct >= 40, 1, else: 0)
-    + if(deployTotal > 0, 1, else: 0)
-| fields applicationci, l3Score`;
-
-// ── Bulk L4: per-app proactive signals ──
-// Checks: burn-rate alerting, dynamic scaling/K8s autoscaling, predictive
-// forecasting(0 — not adopted tenant-wide), release impact tracking,
-// error budget gating(0 — no ServiceNow integration) → 5 max.
-// Mirrors l4Query in ScorecardsPage.tsx; keep the two in sync.
-// Deployment count is deliberately omitted here: it only distinguishes
-// warn from fail on release impact, and never contributes to the score.
-const BULK_L4_QUERY = `fetch dt.entity.service
-| fieldsAdd applicationci = arrayDistinct(
-    iCollectArray(
-      splitString(
-        arrayRemoveNulls(
-          iCollectArray(
-            if(matchesPhrase(tags[], "*applicationci*"), lower(tags[]))
-          )
-        )[], ":"
-      )[1]
-    )
-  )
-| fieldsAdd applicationci = arrayDistinct(
-    iCollectArray(splitString(applicationci[], ",")[0])
-  )
-| expand applicationci
-| filter stringLength(applicationci) <= 3
-| summarize svcCount = count(), by:{applicationci}
-| lookup [
-    fetch dt.davis.problems, from:now()-30d
-    | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)
-    | filter event.category == "CUSTOM_ALERT"
-    | filter contains(lower(event.name), "burn rate")
-    | fieldsAdd appci = lower(trim(splitString(event.name, " - ")[0]))
-    | filter stringLength(appci) == 3
-    | summarize burnAlerts = countDistinct(event.name), by:{appci}
-  ], sourceField:applicationci, lookupField:appci, fields:{burnAlerts}
-| lookup [
-    smartscapeNodes "AWS*"
-    | fieldsFlatten \`tags:aws\`, fields:{ApplicationCI}
-    | filter isNotNull(ApplicationCI)
-    | summarize
-        cloudTotal = count(),
-        scaleTargets = countIf(matchesValue(type, "AWS_AUTOSCALING_AUTOSCALINGGROUP", "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "AWS_EKS_NODEGROUP")),
-        by:{appci = lower(ApplicationCI)}
-  ], sourceField:applicationci, lookupField:appci, fields:{cloudTotal, scaleTargets}
-| lookup [
-    fetch events, from:now()-30d
-    | filter event.kind == "SDLC_EVENT"
-    | filter event.type == "validation" and event.status == "finished"
-    | fieldsAdd appci = lower(splitString(splitString(dt.srg.tags, "\\"ApplicationCI\\":[\\"")[1], "\\"")[0])
-    | filter isNotNull(appci)
-    | fieldsAdd trig = coalesce(\`dt.automation_engine.workflow_execution.trigger.type\`, "Manual")
-    | summarize srgEventTriggered = countIf(trig != "Schedule" and trig != "Manual"), by:{appci}
-  ], sourceField:applicationci, lookupField:appci, fields:{srgEventTriggered}
-| fieldsAdd
-    burnAlerts = if(isNull(burnAlerts), 0, else: burnAlerts),
-    cloudTotal = if(isNull(cloudTotal), 0, else: cloudTotal),
-    scaleTargets = if(isNull(scaleTargets), 0, else: scaleTargets),
-    srgEventTriggered = if(isNull(srgEventTriggered), 0, else: srgEventTriggered)
-| fieldsAdd l4Score =
-    if(burnAlerts > 0, 1, else: 0)
-    + if(scaleTargets > 0 or cloudTotal == 0, 1, else: 0)
-    + 0
-    + if(srgEventTriggered > 0, 1, else: 0)
-    + 0
-| fields applicationci, l4Score`;
-
-// ── Bulk L5: per-app autonomous signals ──
-// Checks: repetitive tasks, workflow automation, E2E remediation(0 — not detected),
-// incident auto-enrichment, AI postmortem(0 — not detected) → 5 max
-// FIXED (2026-08-29): Incident Auto-Enrichment was dropped entirely — this query
-// never fetched dt.davis.problems at all, so a real, computable signal always
-// scored 0 on the leaderboard. Mirrors l5Query in ScorecardsPage.tsx; keep in sync.
-// FIXED (2026-08-30): the workflowCount signal previously counted ANY bizevent
-// whose event.type merely contained "workflow" — near-universal noise
-// (ServiceNow CMDB import events, other teams' cost/cloud-inventory reporting
-// workflows, even the new daily maturity-snapshot bizevent), so nearly every
-// app passed regardless of real automation. Now requires an actual Automation
-// Engine WORKFLOW_EXECUTION whose title starts with the app's code — same
-// convention as the ITSM Integration check (L3 #3).
-const BULK_L5_QUERY = `fetch dt.system.events, from:now()-30d
-| filter event.provider == "AUTOMATION_ENGINE"
-| filter event.kind == "WORKFLOW_EVENT" and event.type == "WORKFLOW_EXECUTION"
-| fieldsAdd applicationci = lower(arrayFirst(splitString(\`dt.automation_engine.workflow.title\`, " ")))
-| filter stringLength(applicationci) == 3
-| summarize workflowCount = countDistinct(\`dt.automation_engine.workflow.id\`), by:{applicationci}
-| lookup [
-    fetch dt.davis.problems
-    | fieldsAdd appci = splitString(splitString(toString(entity_tags), "applicationci:")[1], "\\"")[0]
-    | filter isNotNull(appci)
-    | filter dt.davis.is_duplicate == false
-    | fieldsAdd hasItsmProfile = toString(labels.alerting_profile) != "[\\"Default\\"]"
-        and isNotNull(labels.alerting_profile)
-    | summarize
-        totalProblems = count(),
-        enrichedProblems = countIf(hasItsmProfile == true),
-        by:{appci}
-  ], sourceField:applicationci, lookupField:appci, fields:{totalProblems, enrichedProblems}
-| fieldsAdd
-    totalProblems = if(isNull(totalProblems), 0, else: totalProblems),
-    enrichedProblems = if(isNull(enrichedProblems), 0, else: enrichedProblems)
-| fieldsAdd enrichPct = if(totalProblems > 0,
-    round(toDouble(enrichedProblems) * 100.0 / toDouble(totalProblems), decimals:0),
-    else: 0.0)
-| fieldsAdd l5Score =
-    if(workflowCount > 0, 1, else: 0)
-    + if(workflowCount > 0, 1, else: 0)
-    + 0
-    + if(totalProblems > 0 and enrichPct >= 50, 1, else: 0)
-    + 0
-| fields applicationci, l5Score`;
-
+import { APP_ID_FIELD, LOAD, APP_ID_MAX_LENGTH } from "../settings/appSettings";
+import { CRITICAL_TIERS_NOTE, tierBarColor, tierInfo } from "../settings/profile";
 // ── CMDB info ──
 // Primary: CMDB lookup table
-const CMDB_LOOKUP_QUERY = `load "/lookups/dynatrace/cmdb_appci_owner_mapping"
-| fieldsAdd appci = lower(applicationci)
-| fields appci, ciname = name, tier = business_criticality, app_owner_name = owned_by`;
+const CMDB_LOOKUP_QUERY = `${LOAD.cmdb}
+| fieldsAdd appId = lower(${APP_ID_FIELD})
+| fields appId, ciname = name, tier = business_criticality, app_owner_name = owned_by`;
 
 // Fallback: bizevents ServiceNow import
 const CMDB_FALLBACK_QUERY = `fetch bizevents, from:now()-48h
 | filter event.type == "workflow.import.servicenow.appci"
-| fieldsAdd appci = lower(applicationci)
-| filter isNotNull(appci)
-| filter stringLength(appci) <= 3
+| fieldsAdd appId = lower(${APP_ID_FIELD})
+| filter isNotNull(appId)
+| filter stringLength(appId) <= ${APP_ID_MAX_LENGTH}
 | sort timestamp desc
-| dedup appci
-| fields appci, ciname, tier, app_owner_name`;
+| dedup appId
+| fields appId, ciname, tier, app_owner_name`;
 
 // ── Pillar config (must match scorecard max values) ──
 const pillarDefs = [
@@ -468,7 +38,7 @@ const pillarDefs = [
 const TOTAL_MAX = pillarDefs.reduce((s, p) => s + p.max, 0); // 28
 
 interface AppScore {
-  appci: string;
+  appId: string;
   name: string;
   tier: string;
   owner: string;
@@ -593,7 +163,7 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
     // Build lookup maps
     const makeMap = (records: Record<string, unknown>[] | undefined, scoreKey: string) => {
       const m = new Map<string, number>();
-      (records || []).forEach((r) => m.set(String(r.applicationci), Number(r[scoreKey] || 0)));
+      (records || []).forEach((r) => m.set(String(r[APP_ID_FIELD]), Number(r[scoreKey] || 0)));
       return m;
     };
     const l1Map = makeMap(l1Data.records as Record<string, unknown>[], "l1Score");
@@ -606,28 +176,28 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
     // DQL equivalent), so it's never counted in the DQL-side l3Score above —
     // merge the live bulk count in here instead of double-counting.
     const runbookCounts = runbookCountsData?.counts ?? {};
-    Array.from(l3Map.keys()).forEach((appci) => {
-      if ((runbookCounts[appci] ?? 0) > 0) {
-        l3Map.set(appci, (l3Map.get(appci) ?? 0) + 1);
+    Array.from(l3Map.keys()).forEach((appId) => {
+      if ((runbookCounts[appId] ?? 0) > 0) {
+        l3Map.set(appId, (l3Map.get(appId) ?? 0) + 1);
       }
     });
 
     const cmdbMap = new Map<string, Record<string, unknown>>();
     ((cmdbData?.records || []) as Record<string, unknown>[]).forEach((r) => {
-      cmdbMap.set(String(r.appci), r);
+      cmdbMap.set(String(r.appId), r);
     });
 
-    // All unique appCIs from L1
-    const allApps: AppScore[] = Array.from(l1Map.entries()).map(([appci, l1]) => {
-      const l2 = l2Map.get(appci) || 0;
-      const l3 = l3Map.get(appci) || 0;
-      const l4 = l4Map.get(appci) || 0;
-      const l5 = l5Map.get(appci) || 0;
+    // All unique appIds from L1
+    const allApps: AppScore[] = Array.from(l1Map.entries()).map(([appId, l1]) => {
+      const l2 = l2Map.get(appId) || 0;
+      const l3 = l3Map.get(appId) || 0;
+      const l4 = l4Map.get(appId) || 0;
+      const l5 = l5Map.get(appId) || 0;
       const total = l1 + l2 + l3 + l4 + l5;
       const pct = Math.round((total / TOTAL_MAX) * 100);
-      const cmdb = cmdbMap.get(appci);
+      const cmdb = cmdbMap.get(appId);
       return {
-        appci,
+        appId,
         name: String(cmdb?.ciname || ""),
         tier: String(cmdb?.tier || ""),
         owner: String(cmdb?.app_owner_name || ""),
@@ -636,27 +206,22 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
     });
 
     // Enterprise maturity by tier
-    const tierAgg: Record<string, { sum: number; count: number }> = {};
+    // Tier values are interpreted through Settings -> Tier values (label, order, which count as critical).
+    const tierAgg: Record<string, { sum: number; count: number; rank: number; raw: string }> = {};
     allApps.forEach((a) => {
-      const t = a.tier || "Unknown";
-      if (!tierAgg[t]) tierAgg[t] = { sum: 0, count: 0 };
+      if (!a.tier) return;
+      const info = tierInfo(a.tier);
+      const t = info.label;
+      if (!tierAgg[t]) tierAgg[t] = { sum: 0, count: 0, rank: info.rank < 0 ? 99 : info.rank, raw: a.tier };
       tierAgg[t].sum += a.pct;
       tierAgg[t].count += 1;
     });
-    const tierColors: Record<string, string> = {
-      "1 - most critical": "#C93FDB", "2 - somewhat critical": "#8D1CDC",
-      "3 - less critical": "#5E28E5", "4 - not critical": "#49C2B3",
-    };
     const tierMaturity = Object.entries(tierAgg)
-      .filter(([t]) => t !== "Unknown" && t !== "")
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([tier, d]) => ({ tier, count: d.count, pct: Math.round(d.sum / d.count), color: tierColors[tier.toLowerCase()] || "#6F747F" }));
+      .sort(([a, x], [b, y]) => x.rank - y.rank || a.localeCompare(b))
+      .map(([tier, d]) => ({ tier, count: d.count, pct: Math.round(d.sum / d.count), color: tierBarColor(d.raw) }));
 
-    // Enterprise maturity level based on Tier 1 & 2 apps only
-    const tier12Apps = allApps.filter((a) => {
-      const t = a.tier.toLowerCase();
-      return t.includes("1") || t.includes("2") || t.includes("most critical") || t.includes("somewhat critical");
-    });
+    // Enterprise maturity level based on the critical tiers only
+    const tier12Apps = allApps.filter((a) => a.tier && tierInfo(a.tier).critical);
     const enterprisePct = tier12Apps.length > 0 ? Math.round(tier12Apps.reduce((s, a) => s + a.pct, 0) / tier12Apps.length) : 0;
 
     const top25 = allApps.sort((a, b) => b.pct - a.pct || b.total - a.total).slice(0, 25);
@@ -704,7 +269,7 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
               }}>
                 {enterprisePct >= 80 ? "Autonomous" : enterprisePct >= 65 ? "Proactive" : enterprisePct >= 50 ? "AI-Assisted" : enterprisePct >= 30 ? "Measured" : "Observability"}
               </span>
-              <span style={{ fontSize: 8, color: "rgba(255,255,255,0.25)", marginTop: 2 }}>(Tier 1-2 apps only)</span>
+              <span style={{ fontSize: 8, color: "rgba(255,255,255,0.25)", marginTop: 2 }}>{CRITICAL_TIERS_NOTE}</span>
             </Flex>
 
             {/* Divider */}
@@ -739,7 +304,7 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
         }}>
           <div>
             <div style={{ fontSize: 20, fontWeight: 900, color: "#fff" }}>SRE Maturity Leaders</div>
-            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.7)", marginTop: 2 }}>Top 25 Applications at United Airlines</div>
+            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.7)", marginTop: 2 }}>Top 25 Applications at {COMPANY_NAME}</div>
           </div>
           <div style={{ fontSize: 28 }}>{"\ud83c\udfc6"}</div>
         </div>
@@ -770,7 +335,7 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
             const isTop3 = i < 3;
 
             return (
-              <div key={app.appci} style={{
+              <div key={app.appId} style={{
                 display: "grid",
                 gridTemplateColumns: "32px 2fr 1fr 1fr 1fr 1fr 1fr 1fr 1.2fr",
                 padding: "10px 20px",
@@ -784,14 +349,14 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
                   {getRankDisplay(i)}
                 </span>
 
-                {/* App info — 4 lines: name, appci, tier, owner */}
+                {/* App info — 4 lines: name, appId, tier, owner */}
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 13, fontWeight: 800, color: "#1414D3", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {app.name || app.appci.toUpperCase()}
+                    {app.name || app.appId.toUpperCase()}
                   </div>
                   <div style={{ fontSize: 10, color: "var(--sre-text-secondary)", lineHeight: 1.4, marginTop: 1 }}>
-                    <span style={{ fontWeight: 700 }}>{app.appci.toUpperCase()}</span>
-                    {app.tier ? <span> &middot; {app.tier}</span> : ""}
+                    <span style={{ fontWeight: 700 }}>{app.appId.toUpperCase()}</span>
+                    {app.tier ? <span> &middot; {tierInfo(app.tier).label}</span> : ""}
                     {app.owner ? <span> &middot; {app.owner}</span> : ""}
                   </div>
                 </div>

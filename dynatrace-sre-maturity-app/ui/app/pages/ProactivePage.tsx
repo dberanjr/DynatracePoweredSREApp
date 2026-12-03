@@ -5,30 +5,32 @@ import { KpiCard } from "../components/KpiCard";
 import { ChartCard } from "../components/ChartCard";
 import { TableCard } from "../components/TableCard";
 
+import { APP_ID_FIELD } from "../settings/appSettings";
+import { parseAppIdFromTags } from "../queries/maturityQueries";
 interface Props {
-  appCI: string;
+  appId: string;
   timeframe: { from: string; to: string };
 }
 
 
-export const ProactivePage = ({ appCI, timeframe }: Props) => {
+export const ProactivePage = ({ appId, timeframe }: Props) => {
   const tf = `from:${timeframe.from}, to:${timeframe.to}`;
 
   const eventFilter = `fetch events, ${tf}
 | filter event.kind == "DAVIS_EVENT"
 | expand affected_entity_tags
-| parse affected_entity_tags, "'applicationci:' LD:appci"
-| filter isNotNull(appci)
-| filter lower(appci) == lower("${appCI}")`;
+${parseAppIdFromTags("affected_entity_tags")}
+| filter isNotNull(appId)
+| filter lower(appId) == lower("${appId}")`;
 
   // ── KPI queries ──
   const deploymentsQuery = `fetch events, ${tf}
 | filter event.kind == "DAVIS_EVENT"
 | filter event.type == "CUSTOM_DEPLOYMENT"
 | expand affected_entity_tags
-| parse affected_entity_tags, "'applicationci:' LD:appci"
-| filter isNotNull(appci)
-| filter lower(appci) == lower("${appCI}")
+${parseAppIdFromTags("affected_entity_tags")}
+| filter isNotNull(appId)
+| filter lower(appId) == lower("${appId}")
 | summarize \`Count\` = count()`;
 
   const resourceContentionCountQuery = `${eventFilter}
@@ -41,22 +43,22 @@ export const ProactivePage = ({ appCI, timeframe }: Props) => {
 
   const serviceCountQuery = `fetch dt.entity.service
 | expand tags
-| parse tags, "'applicationci:' LD:appci"
-| filter lower(appci) == lower("${appCI}")
+${parseAppIdFromTags("tags")}
+| filter lower(appId) == lower("${appId}")
 | dedup id
 | summarize \`Count\` = count()`;
 
   const k8sCountQuery = `fetch dt.entity.cloud_application
 | expand tags
-| filter contains(lower(tags), "applicationci")
+| filter contains(lower(tags), "${APP_ID_FIELD}")
 | parse tags, "LD:key ':' LD:value"
-| filter contains(lower(key), "applicationci")
-| filter lower(value) == lower("${appCI}")
+| filter contains(lower(key), "${APP_ID_FIELD}")
+| filter lower(value) == lower("${appId}")
 | dedup id
 | summarize \`Count\` = count()`;
 
   const awsCountQuery = `fetch bizevents, from:now()-24h
-| filter event.type=="workflow.summary.cloud.aws" and lower(applicationci)==lower("${appCI}")
+| filter event.type=="workflow.summary.cloud.aws" and lower(${APP_ID_FIELD})==lower("${appId}")
 | filter type != "RUM_APPLICATION"
 | summarize \`Count\` = count()`;
 
@@ -65,9 +67,9 @@ export const ProactivePage = ({ appCI, timeframe }: Props) => {
 | filter event.kind == "DAVIS_EVENT"
 | filter event.type == "CUSTOM_DEPLOYMENT"
 | expand affected_entity_tags
-| parse affected_entity_tags, "'applicationci:' LD:appci"
-| filter isNotNull(appci)
-| filter lower(appci) == lower("${appCI}")
+${parseAppIdFromTags("affected_entity_tags")}
+| filter isNotNull(appId)
+| filter lower(appId) == lower("${appId}")
 | makeTimeseries Deployments = count()`;
 
   const resourceTrendQuery = `${eventFilter}
@@ -81,8 +83,8 @@ export const ProactivePage = ({ appCI, timeframe }: Props) => {
   // ── Table queries ──
   const serviceListQuery = `fetch dt.entity.service
 | expand tags
-| parse tags, "'applicationci:' LD:appci"
-| filter lower(appci) == lower("${appCI}")
+${parseAppIdFromTags("tags")}
+| filter lower(appId) == lower("${appId}")
 | dedup entity.name
 | fields Service = entity.name
 | sort Service asc
@@ -90,17 +92,17 @@ export const ProactivePage = ({ appCI, timeframe }: Props) => {
 
   const k8sListQuery = `fetch dt.entity.cloud_application
 | expand tags
-| filter contains(lower(tags), "applicationci")
+| filter contains(lower(tags), "${APP_ID_FIELD}")
 | parse tags, "LD:key ':' LD:value"
-| filter contains(lower(key), "applicationci")
-| filter lower(value) == lower("${appCI}")
+| filter contains(lower(key), "${APP_ID_FIELD}")
+| filter lower(value) == lower("${appId}")
 | dedup id
 | fields Workload = entity.name
 | sort Workload asc
 | limit 50`;
 
   const awsDevicesQuery = `fetch bizevents, from:now()-24h
-| filter event.type=="workflow.summary.cloud.aws" and lower(applicationci)==lower("${appCI}")
+| filter event.type=="workflow.summary.cloud.aws" and lower(${APP_ID_FIELD})==lower("${appId}")
 | filter type != "RUM_APPLICATION"
 | summarize Count = count(), by:{type}
 | sort Count desc`;
