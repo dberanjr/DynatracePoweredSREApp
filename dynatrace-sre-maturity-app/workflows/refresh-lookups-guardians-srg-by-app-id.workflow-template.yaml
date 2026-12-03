@@ -93,6 +93,7 @@ workflow:
               .replace(/__CANON__\((\w+)\)/g, (m, field) => (c.hasAltIds ? canon(field) : ''))
               .split('__EXPAND_APPID__').join(c.hasAltIds ? '| expand appId\n' + canon('appId') + '\n| dedup id, appId' : '| expand appId')
               .split('__APPIDKEY__').join(c.appIdKey)
+              .split('__CLOUDTAGFIELD__').join(/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.cloudTagKey) ? c.cloudTagKey : '`' + c.cloudTagKey + '`')
               .split('__CLOUDTAGKEY__').join(c.cloudTagKey)
               .split('__IDMAX__').join(String(c.idMaxLength));
           }

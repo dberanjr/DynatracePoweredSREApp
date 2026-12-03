@@ -29,6 +29,13 @@ const TAG_KEYS_RUNTIME = SRE_CONFIG.tagKeysRuntime;
 const HAS_ALT_IDS = SRE_CONFIG.hasAltIds;
 export const LOAD = SRE_CONFIG.loads;
 export const CLOUD_TAG = SRE_CONFIG.cloudTagKey;
+/**
+ * CLOUD_TAG as a DQL field identifier, for `fieldsFlatten ..., fields:{...}` and the references after it. A tag key such as
+ * `app.kubernetes.io/sfg-app-id` is not a valid bare identifier (DQL reads the `/` and `-` as arithmetic), so it needs backticks.
+ * In the workflow templates the key is only known at run time: the placeholder is filled (and quoted if needed) by applyAppConfig.
+ * Use CLOUD_TAG for the key inside strings (`tags = "key:value"`, the guardian tags JSON).
+ */
+export const CLOUD_FIELD = CLOUD_TAG === "__CLOUDTAGKEY__" ? "__CLOUDTAGFIELD__" : /^[A-Za-z_][A-Za-z0-9_]*$/.test(CLOUD_TAG) ? CLOUD_TAG : "`" + CLOUD_TAG + "`";
 export const ID_MAX = SRE_CONFIG.idMaxLength;
 /** DQL expression giving each /lookups/dtsrepoweredapp/slo row's application ID: its ID column when mapped, else the first 3 characters of the name. */
 export const SLO_APP_ID_EXPR = SRE_CONFIG.sloIdFromColumn ? "lower(appId)" : "lower(substring(slo, from:0, to:3))";
@@ -343,17 +350,17 @@ ${expandAppId()}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{logCount}
 | lookup [
     smartscapeNodes "AWS*"
-    | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_TAG}}
+    | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
     | append [
         smartscapeNodes "AZURE*"
-        | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_TAG}}
+        | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_FIELD}}
       ]
     | append [
         smartscapeNodes "GCP*"
-        | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_TAG}}
+        | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_FIELD}}
       ]
-    | filter isNotNull(${CLOUD_TAG})
-    | fieldsAdd ${APP_ID} = lower(${CLOUD_TAG})${canonNL()}
+    | filter isNotNull(${CLOUD_FIELD})
+    | fieldsAdd ${APP_ID} = lower(${CLOUD_FIELD})${canonNL()}
     | summarize cloudCount = count(), by:{${APP_ID}}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{cloudCount}
 | lookup [
@@ -528,9 +535,9 @@ ${expandAppId()}
   ], sourceField:${APP_ID}, lookupField:appId, fields:{burnAlerts}
 | lookup [
     smartscapeNodes "AWS*"
-    | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_TAG}}
-    | filter isNotNull(${CLOUD_TAG})
-    ${cloudAppIdLines(CLOUD_TAG)}
+    | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
+    | filter isNotNull(${CLOUD_FIELD})
+    ${cloudAppIdLines(CLOUD_FIELD)}
     | summarize
         cloudTotal = count(),
         scaleTargets = countIf(matchesValue(type, "AWS_AUTOSCALING_AUTOSCALINGGROUP", "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "AWS_EKS_NODEGROUP")),
@@ -665,16 +672,16 @@ ${resolvedFlag}
 
   // IN-06: cloud resources (AWS, Azure, GCP) that carry an `ApplicationCI` tag or label.
   cloud: `smartscapeNodes "AWS*"
-| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_TAG}}
+| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
 | append [
     smartscapeNodes "AZURE*"
-    | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_TAG}}
+    | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_FIELD}}
   ]
 | append [
     smartscapeNodes "GCP*"
-    | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_TAG}}
+    | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_FIELD}}
   ]
-| summarize total = count(), ok = countIf(isNotNull(${CLOUD_TAG}))`,
+| summarize total = count(), ok = countIf(isNotNull(${CLOUD_FIELD}))`,
 
   // IN-07: active RUM applications and synthetic tests that resolve to an application ID.
   rumSynthetic: `fetch dt.entity.application, from:now()-1000d
@@ -777,16 +784,16 @@ ${expandAppId()}
 | summarize total = count()`,
 
     cloud: `smartscapeNodes "AWS*"
-| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_TAG}}
+| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
 | append [
     smartscapeNodes "AZURE*"
-    | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_TAG}}
+    | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_FIELD}}
   ]
 | append [
     smartscapeNodes "GCP*"
-    | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_TAG}}
+    | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_FIELD}}
   ]
-${cloudTagIsApp(CLOUD_TAG, `"${a}"`)}
+${cloudTagIsApp(CLOUD_FIELD, `"${a}"`)}
 | summarize total = count()`,
 
     rumSynthetic: `fetch dt.entity.application, from:now()-1000d
