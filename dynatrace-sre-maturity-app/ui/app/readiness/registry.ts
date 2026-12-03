@@ -127,7 +127,7 @@ export const PROBES: ProbeDef[] = [
     query: Q.logs,
     window: "a ~1-in-1000 sample of the last 2 hours of logs",
     produces: ["IN-04"],
-    interpret: (rec) => ({ "IN-04": ratio(num(rec[0]?.ok), num(rec[0]?.total), `sampled logs carry an ${APP_ID_FIELD} attribute`) }),
+    interpret: (rec) => ({ "IN-04": ratio(num(rec[0]?.ok), num(rec[0]?.total), `sampled logs resolve to an application (by entity tag or tag-key attribute)`) }),
   },
   {
     key: "k8s",
@@ -232,7 +232,7 @@ export const INPUTS: InputDef[] = [
   { id: "IN-01", name: `${APP_ID_LABEL} resolution`, description: `Services and hosts can be tied to an application, by an ${APP_ID_TAG_KEY} tag or by an Application tag listed in the ${APP_ID_LABEL} map. Every score is keyed on it.`, fix: `Tag services and hosts with ${APP_ID_TAG_KEY}:<code>, or add each application name to the ${APP_ID_LABEL} map on the Lookups tab.`, probe: "resolution" },
   { id: "IN-02", name: "CMDB table with tiers", description: "The CMDB lookup lists the active applications, each with a business criticality (its tier).", fix: "Set a business criticality for each application in the CMDB table on the Lookups tab.", probe: "cmdb" },
   { id: "IN-03", name: `${APP_ID_LABEL} map`, description: `The lookup that translates an Application tag name into an application exists and has rows.`, fix: `Create the ${APP_ID_LABEL} map on the Lookups tab, with one row per application name.`, probe: "map" },
-  { id: "IN-04", name: "Log attribution", description: `Log records carry an ${APP_ID_FIELD} attribute, so logs can be counted per application.`, fix: `Add an ${APP_ID_FIELD} attribute to log records at ingest, for example with an OpenPipeline processor that derives it from host or Kubernetes metadata.`, probe: "logs" },
+  { id: "IN-04", name: "Log attribution", description: `Log records can be tied to an application: they carry the ID of a tagged host, workload or service, or an attribute named like one of the tag keys.`, fix: `Tag the hosts, workloads or services the logs come from with a tag key from Settings, or add an attribute named like a tag key to log records at ingest (for example with an OpenPipeline processor).`, probe: "logs" },
   { id: "IN-05", name: "Kubernetes attribution", description: `Kubernetes clusters are named so that they start with an application, which is how the scorecard attributes them.`, fix: `Name Kubernetes clusters so they start with the ${APP_ID_LABEL}, or extend the app to attribute clusters through workload tags.`, probe: "k8s" },
   { id: "IN-06", name: "Cloud attribution", description: `Cloud resources (AWS, Azure, GCP) carry an application tag or label.`, fix: `Tag or label cloud resources with ${APP_ID_LABEL}.`, probe: "cloud" },
   { id: "IN-07", name: "RUM and synthetic tagging", description: `Active RUM applications and synthetic tests can be tied to an application.`, fix: `Tag RUM applications and synthetic tests with their application, and add each spelling to the ${APP_ID_LABEL} map.`, probe: "rumSynthetic" },
@@ -343,7 +343,7 @@ export const APP_INTERPRETERS: Record<string, AppInterpret> = {
     return { "IN-02": ok > 0 ? { status: "ready", evidence: `${appCode(a)} has a tier in the CMDB table` } : { status: "missing", evidence: `${appCode(a)} is in the CMDB table but has no business criticality` } };
   },
   logs: (rec, a) => {
-    const evidence = `Sampled logs carrying ${APP_ID_FIELD}=${appCode(a)}: ${fmt(one(rec))}`;
+    const evidence = `Sampled logs resolving to ${appCode(a)} (by entity tag or tag-key attribute): ${fmt(one(rec))}`;
     return { "IN-04": one(rec) > 0 ? { status: "ready", evidence } : { status: "missing", evidence, note: "Logs are sampled about 1 in 1000, so a very low-volume application can be missed." } };
   },
   k8s: (rec, a) => {

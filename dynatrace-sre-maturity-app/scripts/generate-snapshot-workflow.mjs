@@ -39,7 +39,7 @@ const toTemplateLiteral = (s) => "`" + s.replace(/\\/g, "\\\\").replace(/`/g, "\
 const pathOf = (key) => core.LOOKUP_DEFS[key].defaultPath;
 
 // Left in the generated script on purpose; the workflow fills them in at run time.
-const RUNTIME_PLACEHOLDERS = new Set(["__APPIDKEY__", "__CLOUDTAGKEY__", "__CLOUDTAGFIELD__", "__IDMAX__", "__TAGHIT__", "__CANON__", "__EXPAND_APPID__", "__F__"]);
+const RUNTIME_PLACEHOLDERS = new Set(["__APPIDKEY__", "__CLOUDTAGKEY__", "__CLOUDTAGFIELD__", "__LOGATTRHIT__", "__LOGATTRID__", "__IDMAX__", "__TAGHIT__", "__CANON__", "__EXPAND_APPID__", "__F__"]);
 const RUNTIME_SNIPPET = readFileSync(join(root, "scripts/workflow-scripts/_runtime-config.snippet.js"), "utf8").replace(/\s+$/, "");
 
 const fill = (script, vars) => {

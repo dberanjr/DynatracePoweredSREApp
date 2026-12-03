@@ -7,9 +7,10 @@ import { NextMovesBand } from "../components/NextMovesBand";
 import { CheckDetailModal } from "../components/CheckDetailModal";
 import { SkeletonKeyframes } from "../components/SkeletonBar";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
+import { useDql } from "../hooks/useDql";
 import { useLiveCheckOverride, LiveCheckOverride } from "../hooks/useLiveCheckOverride";
 import { LevelId, LevelRecord } from "../components/checkStatus";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines, CLOUD_FIELD } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines, CLOUD_FIELD, appEntityIdsQuery, parseAppEntityIds, logsLookupForApp } from "../queries/maturityQueries";
 
 import { SNAPSHOT_BUCKET, APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG } from "../settings/appSettings";
 interface Props {
@@ -31,6 +32,14 @@ const runbooksLiveOverride: LiveCheckOverride = {
 };
 
 export const ScorecardsPage = ({ appId, timeframe }: Props) => {
+  // The L1 log signal filters the logs by this application's entity IDs (and tag-key attributes), so the IDs are resolved first.
+  const { data: entityIdsData, isLoading: entityIdsLoading } = useDql({
+    query: appId ? appEntityIdsQuery(appId) : "data record(skip = true) | limit 0",
+  });
+  const entityIds = React.useMemo(
+    () => parseAppEntityIds(entityIdsData?.records as Record<string, unknown>[] | undefined),
+    [entityIdsData]
+  );
 
   const l1Query = `// L1 Full Observability - Maturity Scorecard
 data record(${APP_ID_FIELD} = lower("${appId}"))
@@ -62,11 +71,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 | fieldsRename services = serviceCount
 
 // Signal 3: Logs
-| lookup [
-    fetch logs, samplingRatio:1000
-    | filter isNotNull(${APP_ID_FIELD})
-    | summarize logCount = count(), by:{${APP_ID_FIELD}}
-  ], sourceField:${APP_ID_FIELD}, lookupField:${APP_ID_FIELD}, fields:{logCount}
+${logsLookupForApp(appId, entityIds)}
 | fieldsRename logs = logCount
 
 // Signal 4: Kubernetes clusters
@@ -710,9 +715,11 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
   // hook calls in the same order on every render — the same pattern the
   // OverallScore.tsx component this replaces already used.
   const results = levelConfigs.map((lc) => {
-    const { data, isLoading, isRefreshing, error } = useDqlWithCache({ query: lc.query });
+    // L1 waits for the entity IDs its log signal needs (its query would be computed with none until they arrive).
+    const waitForIds = lc.level === "L1" && entityIdsLoading;
+    const { data, isLoading, isRefreshing, error } = useDqlWithCache({ query: waitForIds ? "data record(skip = true) | limit 0" : lc.query });
     const { apply } = useLiveCheckOverride(appId, lc.liveOverride);
-    return { ...lc, data, isLoading, isRefreshing, error, apply };
+    return { ...lc, data, isLoading: isLoading || waitForIds, isRefreshing, error, apply };
   });
 
   const levelRecords: LevelRecord[] = results.map((r) => {

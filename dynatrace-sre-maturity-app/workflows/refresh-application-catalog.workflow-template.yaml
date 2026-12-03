@@ -93,6 +93,8 @@ workflow:
               .replace(/__TAGHIT__\(([^()]*)\)/g, (m, arr) => hit(arr))
               .replace(/__CANON__\((\w+)\)/g, (m, field) => (c.hasAltIds ? canon(field) : ''))
               .split('__EXPAND_APPID__').join(c.hasAltIds ? '| expand appId\n' + canon('appId') + '\n| dedup id, appId' : '| expand appId')
+              .split('__LOGATTRHIT__').join(c.tagKeys.map((k) => 'isNotNull(`' + k + '`)').join(' or '))
+              .split('__LOGATTRID__').join('lower(coalesce(' + c.tagKeys.map((k) => 'toString(`' + k + '`)').join(', ') + '))')
               .split('__APPIDKEY__').join(c.appIdKey)
               .split('__CLOUDTAGFIELD__').join(/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.cloudTagKey) ? c.cloudTagKey : '`' + c.cloudTagKey + '`')
               .split('__CLOUDTAGKEY__').join(c.cloudTagKey)

@@ -3,7 +3,7 @@
 // Keep in sync with ScorecardsPage.tsx when queries change.
 
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, appIdFromWorkflowTitle, appIdForWorkflowTitle, appIdFromNameWords, nameWordsExpr, hasTierLookup, expandAppId, cloudTagIsApp, cloudAppIdLines, canonNL, CLOUD_FIELD } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, appIdFromWorkflowTitle, appIdForWorkflowTitle, appIdFromNameWords, nameWordsExpr, hasTierLookup, expandAppId, cloudTagIsApp, cloudAppIdLines, canonNL, CLOUD_FIELD, logsOfAppCondition, EMPTY_APP_ENTITY_IDS, type AppEntityIds } from "../queries/maturityQueries";
 
 import { APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG, APP_ID_TAG_KEY } from "../settings/appSettings";
 export interface CheckDetailConfig {
@@ -17,13 +17,13 @@ export interface CheckDetailConfig {
    * `facet` is the currently selected facet value (undefined = All). Queries
    * that opt into faceting via facetOptions must splice it into their filters.
    */
-  detailQuery?: (appId: string, facet?: string) => string;
+  detailQuery?: (appId: string, facet?: string, ids?: AppEntityIds) => string;
   /** Values offered by the modal's filter pills; "All" is prepended automatically. */
   facetOptions?: string[];
   /** Label shown beside the pills, e.g. "Environment". */
   facetLabel?: string;
   appFunction?: { name: string; toRecords: (result: unknown) => Record<string, unknown>[] };
-  secondaryQuery?: (appId: string, facet?: string) => string;
+  secondaryQuery?: (appId: string, facet?: string, ids?: AppEntityIds) => string;
   secondaryAppFunction?: { name: string; toRecords: (result: unknown) => Record<string, unknown>[] };
   secondaryChartType?: "table" | "bar" | "stackedBar" | "multiPanel" | "donut";
   secondaryLabel?: string;
@@ -262,12 +262,12 @@ ${expandAppId()}
     description:
       `Confirms that logs are flowing into Dynatrace and are correlated to this application. The table breaks log volume down by source (last 1h) with error/warn severity counts, so you can spot gaps in log coverage. The 'type' column shows whether each row is a real Host (node-level OneAgent — classic hosts, Cloud Native Full Stack) or a Service (Firehose/OpenPipeline-ingested PaaS logs — ECS Fargate, etc. — which never carry a host.name, so the container name is shown instead). Queries sample at 1:1000 to keep cost low, then extrapolate back to the true volume via dt.system.sampling_ratio — the numbers shown are estimated real totals, not raw sampled counts. Click any row to open its logs in the Logs app. Log correlation enables Davis to surface log-based root causes and powers the Logs tab in problem cards.`,
     passLogic:
-      `Pass: at least one log record carrying this application exists in the selected timeframe (sampled at 1:1000).`,
+      `Pass: at least one log record belonging to this application exists in the last 2 hours (sampled at 1:1000): it comes from one of the application's tagged hosts, workloads or services, or carries an attribute named like a tag key.`,
     guidance:
-      `Configure log ingest via OneAgent log monitoring or the Dynatrace Log Ingest API. Ensure the '${APP_ID_FIELD}' field is set on log records — typically via host metadata propagation or a log enrichment rule in OpenPipeline.`,
+      `Configure log ingest via OneAgent log monitoring or the Dynatrace Log Ingest API. Logs are tied to the application through the entity they come from (tag the host, workload or service with a tag key from Settings) or through an attribute named like a tag key on the log record (for example set by a log enrichment rule in OpenPipeline).`,
     chartType: "table",
-    detailQuery: (appId: string) => `fetch logs, samplingRatio:1000, from:now()-1h
-| filter isNotNull(${APP_ID_FIELD}) and lower(${APP_ID_FIELD}) == lower("${appId}")
+    detailQuery: (appId: string, _facet?: string, ids: AppEntityIds = EMPTY_APP_ENTITY_IDS) => `fetch logs, samplingRatio:1000, from:now()-1h
+| filter ${logsOfAppCondition(appId, ids)}
 // host.name is only populated when a node-level OneAgent tags the log (classic
 // hosts, Cloud Native Full Stack). Firehose/OpenPipeline-ingested PaaS logs
 // (ECS Fargate, etc.) never get host.name, so fall back to container_name and
@@ -283,17 +283,21 @@ ${expandAppId()}
 | sort totalLogs desc
 | fields type, source, totalLogs, errorLogs, warnLogs
 | limit 200`,
-    secondaryQuery: (appId: string) => `fetch logs, samplingRatio:1000, from:now()-24h
-| filter isNotNull(${APP_ID_FIELD}) and lower(${APP_ID_FIELD}) == lower("${appId}")
+    secondaryQuery: (appId: string, _facet?: string, ids: AppEntityIds = EMPTY_APP_ENTITY_IDS) => `fetch logs, samplingRatio:1000, from:now()-24h
+| filter ${logsOfAppCondition(appId, ids)}
 | summarize logCount = sum(dt.system.sampling_ratio), by:{timestamp = bin(timestamp, 1h), status = coalesce(loglevel, "UNKNOWN")}
 | sort timestamp asc`,
     secondaryChartType: "stackedBar",
     secondaryLabel: "Log volume trend by severity (24h, hourly, extrapolated from 1:1000 sample)",
     logHostRowClick: true,
     samplingNote: "Sampled at 1:1000 — log counts are estimates, extrapolated to the true volume.",
-    scorecardSnippet: `fetch logs, samplingRatio:1000
-| filter isNotNull(${APP_ID_FIELD})
-| summarize logCount = count(), by:{${APP_ID_FIELD}}
+    scorecardSnippet: `// A log counts for an application when it comes from one of the application's tagged entities
+// (dt.entity.host / dt.entity.cloud_application / dt.entity.service) or carries an attribute named like a tag key.
+// The application's entity IDs are resolved first (from the tags), then the logs are filtered by them.
+fetch logs, samplingRatio:1000, from:now()-2h
+| filter in(dt.entity.host, <hosts of the application>) or in(dt.entity.cloud_application, <workloads>) or in(dt.entity.service, <services>)
+    or in(<tag-key attribute>, <the application ID and its alternates>)
+| summarize logCount = count()
 
 // Pass: logCount > 0
 // Sampled at 1:1000 to keep query cost low (existence check only, not extrapolated)`,

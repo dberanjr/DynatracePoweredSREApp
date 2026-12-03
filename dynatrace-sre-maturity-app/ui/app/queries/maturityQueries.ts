@@ -90,6 +90,135 @@ export const cloudTagIsApp = (tagField: string, appIdExpr: string): string =>
     ? `${cloudAppIdLines(tagField, "cloudApp")}\n| filter cloudApp == ${appIdExpr}\n| fieldsRemove cloudApp`
     : `| filter lower(toString(${tagField})) == ${appIdExpr}`;
 
+// ── Finding LOG records for an application ───────────────────────────────────────────────────────────────────────────
+// A log record is tied to an application in two ways, and a record counts when EITHER holds:
+//  1. through an entity: the record carries dt.entity.host / dt.entity.cloud_application / dt.entity.service, and that entity
+//     carries one of the tag keys (the same resolution as the entity checks). No log attribute has to exist.
+//  2. through an attribute: the record has an attribute named like one of the tag keys (e.g. `primary_tags.apm`).
+// Bulk (every application) reads all logs once and joins the small entity tables; one application first resolves its entity IDs
+// (appEntityIdsQuery) and then filters the logs by them, which is far cheaper.
+
+/** DQL condition: the record has an attribute named like one of the tag keys. */
+export const recordAttrHit = (): string =>
+  TAG_KEYS_RUNTIME ? "__LOGATTRHIT__" : TAG_KEYS.map((k) => `isNotNull(\`${k}\`)`).join(" or ");
+
+/** DQL expression: the lower-cased value of the first tag-key attribute the record has (null when none). */
+export const recordAttrIdExpr = (): string =>
+  TAG_KEYS_RUNTIME ? "__LOGATTRID__" : `lower(coalesce(${TAG_KEYS.map((k) => `toString(\`${k}\`)`).join(", ")}))`;
+
+/**
+ * Logs of the last `hours`, sampled 1:1000, reduced to one row per distinct (entity, workload, service, attribute) combination
+ * with its `logCount`, then resolved to `${APP_ID}` (an ARRAY of application IDs: the tags of those entities plus the attribute
+ * value). `prefilter` drops records that carry no entity ID and no tag-key attribute. Callers finish with expand/summarize.
+ */
+const logsResolvedChain = (prefilter: boolean, hours = 2): string => {
+  const ent = (fetchTable: string) => `[
+    fetch ${fetchTable}
+    ${appIdFromEntityTags()}
+    | fields id, ${APP_ID}
+  ]`;
+  return `fetch logs, samplingRatio:1000, from:now()-${hours}h${
+    prefilter
+      ? `
+| filter isNotNull(dt.entity.host) or isNotNull(dt.entity.cloud_application) or isNotNull(dt.entity.service) or (${recordAttrHit()})`
+      : ""
+  }
+| fieldsAdd logAttrId = ${recordAttrIdExpr()}
+| summarize logCount = count(), by:{logHost = dt.entity.host, logWorkload = dt.entity.cloud_application, logService = dt.entity.service, logAttrId}
+| lookup ${ent("dt.entity.host")}, sourceField:logHost, lookupField:id, fields:{hostApp = ${APP_ID}}
+| lookup ${ent("dt.entity.cloud_application")}, sourceField:logWorkload, lookupField:id, fields:{workloadApp = ${APP_ID}}
+| lookup ${ent("dt.entity.service")}, sourceField:logService, lookupField:id, fields:{serviceApp = ${APP_ID}}
+| fieldsAdd ${APP_ID} = arrayDistinct(arrayConcat(
+    if(isNotNull(hostApp), hostApp, else: array()),
+    if(isNotNull(workloadApp), workloadApp, else: array()),
+    if(isNotNull(serviceApp), serviceApp, else: array()),
+    if(isNotNull(logAttrId), array(logAttrId), else: array())))`;
+};
+
+/** One lookup: `logCount` per application over the last 2 hours of logs (sampled 1:1000), for ALL applications. */
+export const logsLookupBulk = (): string => `| lookup [
+    ${logsResolvedChain(true).replace(/\n/g, "\n    ")}
+    | expand ${APP_ID}${canonNL(APP_ID)}
+    | filter isNotNull(${APP_ID}) and stringLength(${APP_ID}) <= ${ID_MAX}
+    | summarize logCount = sum(logCount), by:{${APP_ID}}
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{logCount}`;
+
+/** Sampled logs of the last 2 hours of ONE application (resolved the same way as the bulk lookup): one row, `total`. Self-contained (no entity IDs needed first). */
+export const logsOfAppTotalQuery = (appId: string): string => `${logsResolvedChain(true)}
+| expand ${APP_ID}${canonNL(APP_ID)}
+| filter ${APP_ID} == lower("${appId}")
+| summarize total = sum(logCount)`;
+
+/** Sampled logs of the last 2 hours: `total`, and `ok` = those that resolve to an application (by entity tag or tag-key attribute). */
+export const logsAttributionQuery = (): string => `${logsResolvedChain(false)}
+| fieldsAdd resolved = arraySize(${APP_ID}) > 0
+| summarize total = sum(logCount), ok = sum(if(resolved, logCount, else: 0))`;
+
+/** The entity IDs (and alternate IDs) of ONE application, for filtering logs. Rows: kind (host|workload|service|alt), ids (array). */
+export const appEntityIdsQuery = (appId: string): string => {
+  const branch = (table: string, kind: string) => `fetch ${table}
+    ${appIdFromEntityTags()}
+    ${expandAppId()}
+    | filter ${APP_ID} == lower("${appId}")
+    | fields kind = "${kind}", id
+    | limit 500`;
+  return `${branch("dt.entity.host", "host")}
+| append [
+    ${branch("dt.entity.cloud_application", "workload")}
+  ]
+| append [
+    ${branch("dt.entity.service", "service")}
+  ]${
+    HAS_ALT_IDS && !TAG_KEYS_RUNTIME
+      ? `
+| append [
+    ${LOAD.appIds}
+    | filter lower(${APP_ID}) == lower("${appId}")
+    | fields kind = "alt", id = lower(alias_id)
+    | limit 200
+  ]`
+      : ""
+  }
+| summarize ids = collectArray(id), by:{kind}`;
+};
+
+export interface AppEntityIds { host: string[]; workload: string[]; service: string[]; alts: string[] }
+export const EMPTY_APP_ENTITY_IDS: AppEntityIds = { host: [], workload: [], service: [], alts: [] };
+
+/** Turns the rows of appEntityIdsQuery into lists. */
+export const parseAppEntityIds = (records: Record<string, unknown>[] | undefined | null): AppEntityIds => {
+  const out: AppEntityIds = { host: [], workload: [], service: [], alts: [] };
+  for (const r of records ?? []) {
+    const ids = Array.isArray(r.ids) ? (r.ids as unknown[]).map(String) : [];
+    if (r.kind === "host") out.host = ids;
+    else if (r.kind === "workload") out.workload = ids;
+    else if (r.kind === "service") out.service = ids;
+    else if (r.kind === "alt") out.alts = ids;
+  }
+  return out;
+};
+
+/** DQL condition: the log record belongs to the application whose entity IDs are given (by entity or by attribute). */
+export const logsOfAppCondition = (appId: string, ids: AppEntityIds): string => {
+  const lit = (a: string[]) => `array(${a.map((x) => JSON.stringify(x)).join(", ")})`;
+  const ownIds = [appId.toLowerCase(), ...ids.alts];
+  const parts = [
+    ids.host.length ? `in(dt.entity.host, ${lit(ids.host)})` : "",
+    ids.workload.length ? `in(dt.entity.cloud_application, ${lit(ids.workload)})` : "",
+    ids.service.length ? `in(dt.entity.service, ${lit(ids.service)})` : "",
+    `((${recordAttrHit()}) and in(${recordAttrIdExpr()}, ${lit(ownIds)}))`,
+  ].filter(Boolean);
+  return parts.join("\n    or ");
+};
+
+/** One lookup: `logCount` for the single application `appId` (needs `${APP_ID}` on the row). */
+export const logsLookupForApp = (appId: string, ids: AppEntityIds): string => `| lookup [
+    fetch logs, samplingRatio:1000, from:now()-2h
+    | filter ${logsOfAppCondition(appId, ids)}
+    | summarize logCount = count()
+    | fieldsAdd ${APP_ID} = lower("${appId}")
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{logCount}`;
+
 /** A newline plus canonScalar(field), or "" when there is nothing to add: for appending to the end of a query line. */
 export const canonNL = (field = APP_ID): string => {
   const c = canonScalar(field);
@@ -343,11 +472,7 @@ ${expandAppId()}
     | fieldsAdd ${APP_ID} = lower(splitString(k8s.cluster.name, "-")[0])
     | summarize k8sScopedLogs = count(), by:{${APP_ID}}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sScopedLogs}
-| lookup [
-    fetch logs, samplingRatio:1000
-    | filter isNotNull(${APP_ID})
-    | summarize logCount = count(), by:{${APP_ID}}
-  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{logCount}
+${logsLookupBulk()}
 | lookup [
     smartscapeNodes "AWS*"
     | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
@@ -655,9 +780,8 @@ ${resolvedFlag}
   map: `${LOAD.appciMap}
 | summarize total = count()`,
 
-  // IN-04: sampled recent logs that carry an `${APP_ID}` attribute (about 1 in 1000 is read).
-  logs: `fetch logs, from:now()-2h, samplingRatio:1000
-| summarize total = count(), ok = countIf(isNotNull(${APP_ID}))`,
+  // IN-04: sampled recent logs that resolve to an application, by the tag of the entity they come from or by a tag-key attribute (about 1 in 1000 is read).
+  logs: logsAttributionQuery(),
 
   // IN-05: Kubernetes clusters whose name starts with a known application ID (the way the L1 check matches them).
   k8s: `fetch dt.entity.kubernetes_cluster
@@ -774,9 +898,7 @@ ${expandAppId()}
 | filter lower(${APP_ID}) == "${a}"
 | summarize total = count()`,
 
-    logs: `fetch logs, from:now()-2h, samplingRatio:1000
-| filter lower(${APP_ID}) == "${a}"
-| summarize total = count()`,
+    logs: logsOfAppTotalQuery(a),
 
     k8s: `fetch dt.entity.kubernetes_cluster
 | fields name = entity.name
