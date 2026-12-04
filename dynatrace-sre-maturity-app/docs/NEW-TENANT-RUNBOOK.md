@@ -6,6 +6,9 @@ This runbook is the ordered checklist for standing the app up for a new customer
 in [HOW-TO-USE.md](HOW-TO-USE.md) (what each level checks, the Lookups tab, day-to-day use) or the
 [README](../README.md) (architecture, Settings reference). Follow those links when a step says "see".
 
+**If the tenant already runs an older copy of the app,** do not follow this runbook as written: use
+[SIDE-BY-SIDE-INSTALL-RUNBOOK.md](SIDE-BY-SIDE-INSTALL-RUNBOOK.md) so nothing that exists is changed.
+
 **To brief a customer before you start,** copy [customer-deployment-overview.md](customer-deployment-overview.md): it
 lists what will be added to their tenant, the service-user policy and what you need from them.
 
