@@ -10,6 +10,8 @@
 //   --run              run each deployed workflow once and wait for it (in dependency order: lookups first,
 //                      the daily snapshot last)
 //   --dry-run          show what would be created or updated; changes nothing
+//   --no-legacy        do not match workflows deployed under an earlier title (LEGACY_TITLES). Use on a tenant that already runs
+//                      an older copy of the app whose workflows must stay untouched: only exact-title matches are updated
 //
 // WHY: the templates keep the workflow under a `workflow:` key with a `metadata:` wrapper, which `dtctl apply`
 // treats as a dashboard. This flattens the `workflow:` block into a temp file, adds the `id` of the workflow
@@ -31,6 +33,7 @@ const context = values("--context")[0];
 const only = values("--only");
 const dirs = values("--dir").length ? values("--dir").map((d) => resolve(d)) : [join(root, "workflows")];
 const dryRun = flag("--dry-run");
+const noLegacy = flag("--no-legacy");
 const runAfter = flag("--run");
 
 if (!context) {
@@ -90,7 +93,7 @@ const tmp = mkdtempSync(join(tmpdir(), "sre-workflows-"));
 const failures = [];
 try {
   for (const { file, workflow } of templates) {
-    const ids = [workflow.title, ...(LEGACY_TITLES[workflow.title] ?? [])].flatMap((t) => existing.get(t) ?? []);
+    const ids = [workflow.title, ...(noLegacy ? [] : LEGACY_TITLES[workflow.title] ?? [])].flatMap((t) => existing.get(t) ?? []);
     if (ids.length > 1) {
       failures.push(`${workflow.title}: ${ids.length} workflows share this title (${ids.join(", ")}); delete the extras and retry`);
       continue;

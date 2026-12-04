@@ -29,7 +29,7 @@ const config = {
     // sync-version.mjs reads this literal with a regex — keep it on one line.
     version: "2.84.0",
     description: "Dynatrace-Powered SRE Maturity Assessment App",
-    id: "my.dynatrace.sre.maturity.app",
+    id: process.env.APP_ID ?? "my.dynatrace.sre.maturity.app",
     scopes: [
       { name: "storage:logs:read", comment: "Read log data" },
       { name: "storage:buckets:read", comment: "Read Grail buckets" },
