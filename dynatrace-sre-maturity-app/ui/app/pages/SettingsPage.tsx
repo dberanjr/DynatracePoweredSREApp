@@ -15,6 +15,7 @@ import {
   CLOUD_TAG_OVERRIDE,
   APP_ID_MAX_LENGTH,
   APP_ID_CLOUD_TAG,
+  LOG_ATTR_NAMES,
   SHARED_CONFIG_STATE,
   defaultSourceSettings,
   defaultCatalogSettings,
@@ -425,6 +426,7 @@ const SourceEditor = ({
 
 export const SettingsPage = () => {
   const [tagKeysText, setTagKeysText] = useState(APP_ID_TAG_KEYS.join(", "));
+  const [logAttrText, setLogAttrText] = useState(LOG_ATTR_NAMES.join(", "));
   const [label, setLabel] = useState(APP_ID_LABEL);
   const [cloudTag, setCloudTag] = useState(CLOUD_TAG_OVERRIDE);
   const [idMax, setIdMax] = useState(String(APP_ID_MAX_LENGTH));
@@ -440,6 +442,10 @@ export const SettingsPage = () => {
   const tagKeys = parseTagKeys(tagKeysText);
   const badKey = rawKeys.map((k) => ({ k, err: validateTagKey(k) })).find((x) => x.err);
   const tagKeysError = !rawKeys.length ? "Enter at least one tag key." : badKey ? `"${badKey.k}": ${badKey.err}` : null;
+  const rawLogAttrs = logAttrText.split(",").map((k) => k.trim()).filter(Boolean);
+  const logAttrNames = parseTagKeys(logAttrText);
+  const badLogAttr = rawLogAttrs.map((k) => ({ k, err: validateTagKey(k) })).find((x) => x.err);
+  const logAttrError = badLogAttr ? `"${badLogAttr.k}": ${badLogAttr.err}` : null;
   const logoError = validateCompanyLogoUrl(logoUrl);
   const sourceFields = Object.entries(LOOKUP_DEFS.cmdb.fields as Record<string, { optional?: boolean }>);
   const sourceValid =
@@ -451,10 +457,11 @@ export const SettingsPage = () => {
     catalog.extras.every((e) => e.label.trim() && !validateColumn(e.column, false)) && catalog.tiers.every((t) => t.value.trim());
   const cloudTagError = cloudTag.trim() ? validateTagKey(cloudTag) : null;
   const idMaxError = normalizeIdMaxLength(idMax) === Number(idMax.trim()) && idMax.trim() !== "" ? null : "Enter a whole number from 1 to 64.";
-  const valid = !tagKeysError && !cloudTagError && !idMaxError && !logoError && sourceValid && catalogValid;
+  const valid = !tagKeysError && !logAttrError && !cloudTagError && !idMaxError && !logoError && sourceValid && catalogValid;
   const dirty =
     SHARED_CONFIG_STATE.state !== "saved" ||
     tagKeys.join(",") !== APP_ID_TAG_KEYS.join(",") ||
+    logAttrNames.join(",") !== LOG_ATTR_NAMES.join(",") ||
     cloudTag.trim() !== CLOUD_TAG_OVERRIDE ||
     normalizeIdMaxLength(idMax) !== APP_ID_MAX_LENGTH ||
     (companyName.trim() || DEFAULT_COMPANY_NAME) !== COMPANY_NAME ||
@@ -481,6 +488,7 @@ export const SettingsPage = () => {
       };
       const rows = settingsToRows({
         tagKeys,
+        logAttrNames,
         cloudTagKey: cloudTag.trim(),
         idMaxLength: normalizeIdMaxLength(idMax),
         appIdLabel: label.trim() || DEFAULT_APP_ID_LABEL,
@@ -582,6 +590,23 @@ export const SettingsPage = () => {
         <div style={{ fontSize: 12, marginTop: 4, color: tagKeysError ? "#C4233B" : muted }}>
           {tagKeysError ??
             `Separate several keys with commas. An entity tagged "${tagKeys[0] ?? DEFAULT_TAG_KEY}:abc" belongs to application abc, and the same goes for each other key you list. The values must be the same IDs your application data uses.`}
+        </div>
+
+        <label htmlFor="appId-log-attrs" style={{ display: "block", fontWeight: 700, margin: "16px 0 4px" }}>
+          Additional log attribute names (optional)
+        </label>
+        <input
+          id="appId-log-attrs"
+          style={{ ...inputStyle, maxWidth: 420 }}
+          value={logAttrText}
+          onChange={(e) => setLogAttrText(e.target.value)}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="(off)"
+        />
+        <div style={{ fontSize: 12, marginTop: 4, color: logAttrError ? "#C4233B" : muted }}>
+          {logAttrError ??
+            "Leave blank to turn this off. Logs are always matched through their host, workload or service tags and through attributes named like the tag keys above. List other log attribute names here (e.g. sb_utan) when your logs carry the application ID under a different name, such as logs shipped without OneAgent. Names are case-sensitive and must hold the same IDs as the tag values."}
         </div>
 
         <label htmlFor="appId-cloud-tag" style={{ display: "block", fontWeight: 700, margin: "16px 0 4px" }}>

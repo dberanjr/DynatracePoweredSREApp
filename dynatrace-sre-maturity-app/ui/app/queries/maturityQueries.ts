@@ -19,13 +19,15 @@
 // APP_ID is the customer's application identifier field (entity tag key, DQL alias, ID column of app-managed
 // lookups). LOAD.<table> is `load "<their path>"` plus a rename of their columns to the names used below.
 // Lookup tables are at the fixed /lookups/dtsrepoweredapp/ location; the identifier defaults to appId.
-type SreConfigShape = { appIdField: string; tagKeys: string[]; tagKeysRuntime: boolean; hasAltIds: boolean; cloudTagKey: string; idMaxLength: number; sloIdFromColumn: boolean; loads: Record<string, string>; paths: Record<string, string> };
+type SreConfigShape = { appIdField: string; tagKeys: string[]; logAttrNames?: string[]; tagKeysRuntime: boolean; hasAltIds: boolean; cloudTagKey: string; idMaxLength: number; sloIdFromColumn: boolean; loads: Record<string, string>; paths: Record<string, string> };
 const SRE_CONFIG = (globalThis as unknown as Record<string, SreConfigShape | undefined>)["__SRE_CONFIG__"];
 if (!SRE_CONFIG) throw new Error("maturityQueries: settings were not published before this module loaded (import settings/appSettings first).");
 export const APP_ID = SRE_CONFIG.appIdField;   // DQL alias of the resolved application ID: always "appId"
 /** Entity tag keys that carry the application ID; any one of them identifies the application. */
 export const TAG_KEYS = SRE_CONFIG.tagKeys;
 const TAG_KEYS_RUNTIME = SRE_CONFIG.tagKeysRuntime;
+/** Log attribute names that hold the application ID: the tag keys plus the optional extra names from Settings. */
+const LOG_ATTRS: string[] = Array.from(new Set([...SRE_CONFIG.tagKeys, ...(SRE_CONFIG.logAttrNames ?? [])]));
 const HAS_ALT_IDS = SRE_CONFIG.hasAltIds;
 export const LOAD = SRE_CONFIG.loads;
 export const CLOUD_TAG = SRE_CONFIG.cloudTagKey;
@@ -90,6 +92,23 @@ export const cloudTagIsApp = (tagField: string, appIdExpr: string): string =>
     ? `${cloudAppIdLines(tagField, "cloudApp")}\n| filter cloudApp == ${appIdExpr}\n| fieldsRemove cloudApp`
     : `| filter lower(toString(${tagField})) == ${appIdExpr}`;
 
+// ── Finding DEPLOYMENT events for an application ────────────────────────────────────────────────────────────────────
+// A CUSTOM_DEPLOYMENT event is tied to an application by the tags of the entity it was sent for (`entity_tags`, resolved with the
+// same tag keys and application-name map as the entity checks). The older `application_ci` field still counts when an event has it.
+
+/** DQL lines for a CUSTOM_DEPLOYMENT event row: `${APP_ID}` as an ARRAY of application IDs (entity tags plus application_ci). */
+const deploymentIdArrayLines = (): string => `${appIdFromEntityTags({ tagsField: "entity_tags" })}
+| fieldsAdd ${APP_ID} = arrayDistinct(arrayConcat(${APP_ID}, if(isNotNull(application_ci), array(lower(application_ci)), else: array())))`;
+
+/** DQL lines: one row per deployment event and application (`${APP_ID}` a string; rows without an application are dropped). */
+export const deploymentAppIdLines = (): string => `${deploymentIdArrayLines()}
+| expand ${APP_ID}${canonNL(APP_ID)}
+| filter isNotNull(${APP_ID})`;
+
+/** DQL lines: keep only the deployment events of the application `appId` (a literal). */
+export const deploymentsOfApp = (appId: string): string => `${deploymentAppIdLines()}
+| filter ${APP_ID} == lower("${appId}")`;
+
 // ── Finding LOG records for an application ───────────────────────────────────────────────────────────────────────────
 // A log record is tied to an application in two ways, and a record counts when EITHER holds:
 //  1. through an entity: the record carries dt.entity.host / dt.entity.cloud_application / dt.entity.service, and that entity
@@ -100,11 +119,11 @@ export const cloudTagIsApp = (tagField: string, appIdExpr: string): string =>
 
 /** DQL condition: the record has an attribute named like one of the tag keys. */
 export const recordAttrHit = (): string =>
-  TAG_KEYS_RUNTIME ? "__LOGATTRHIT__" : TAG_KEYS.map((k) => `isNotNull(\`${k}\`)`).join(" or ");
+  TAG_KEYS_RUNTIME ? "__LOGATTRHIT__" : LOG_ATTRS.map((k) => `isNotNull(\`${k}\`)`).join(" or ");
 
 /** DQL expression: the lower-cased value of the first tag-key attribute the record has (null when none). */
 export const recordAttrIdExpr = (): string =>
-  TAG_KEYS_RUNTIME ? "__LOGATTRID__" : `lower(coalesce(${TAG_KEYS.map((k) => `toString(\`${k}\`)`).join(", ")}))`;
+  TAG_KEYS_RUNTIME ? "__LOGATTRID__" : `lower(coalesce(${LOG_ATTRS.map((k) => `toString(\`${k}\`)`).join(", ")}))`;
 
 /**
  * Logs of the last `hours`, sampled 1:1000, reduced to one row per distinct (entity, workload, service, attribute) combination
@@ -441,10 +460,10 @@ ${expandAppId()}
         fullStackCount = countIf(monitoringMode == "FULL_STACK" or isNull(monitoringMode)),
         by:{${APP_ID}}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{hostCount, fullStackCount}
+// Cluster-name-prefix detection (same as the L1 scorecard): workloads are often tagged with a sub-application's ID.
 | lookup [
-    fetch dt.entity.cloud_application
-    ${appIdFromEntityTags()}
-    ${expandAppId()}
+    fetch dt.entity.kubernetes_cluster
+    | fieldsAdd ${APP_ID} = lower(splitString(entity.name, "-")[0])
     | summarize k8sCount = count(), by:{${APP_ID}}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sCount}
 | lookup [
@@ -474,21 +493,6 @@ ${expandAppId()}
   ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sScopedLogs}
 ${logsLookupBulk()}
 | lookup [
-    smartscapeNodes "AWS*"
-    | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
-    | append [
-        smartscapeNodes "AZURE*"
-        | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_FIELD}}
-      ]
-    | append [
-        smartscapeNodes "GCP*"
-        | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_FIELD}}
-      ]
-    | filter isNotNull(${CLOUD_FIELD})
-    | fieldsAdd ${APP_ID} = lower(${CLOUD_FIELD})${canonNL()}
-    | summarize cloudCount = count(), by:{${APP_ID}}
-  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{cloudCount}
-| lookup [
     fetch dt.entity.application, from:now()-1000d
     ${appIdFromEntityTags()}
     ${expandAppId()}
@@ -509,7 +513,6 @@ ${logsLookupBulk()}
     k8sScopedTracing = if(isNull(k8sScopedTracing), 0, else: k8sScopedTracing),
     k8sScopedLogs = if(isNull(k8sScopedLogs), 0, else: k8sScopedLogs),
     logCount = if(isNull(logCount), 0, else: logCount),
-    cloudCount = if(isNull(cloudCount), 0, else: cloudCount),
     rumCount = if(isNull(rumCount), 0, else: rumCount),
     synCount = if(isNull(synCount), 0, else: synCount)
 | fieldsAdd k8sHealthy = cloudNativeOperatorHealthy > 0 and k8sScopedTracing > 0 and k8sScopedLogs > 0
@@ -607,8 +610,8 @@ ${expandAppId()}
 | lookup [
     fetch events, from:now()-30d
     | filter event.type == "CUSTOM_DEPLOYMENT"
-    | filter isNotNull(application_ci)
-    | summarize deployTotal = count(), by:{appId = lower(application_ci)}
+    ${deploymentAppIdLines()}
+    | summarize deployTotal = count(), by:{appId}
   ], sourceField:${APP_ID}, lookupField:appId, fields:{deployTotal}
 | lookup [
     fetch dt.system.events, from:now()-30d
@@ -826,10 +829,11 @@ ${resolvedFlag}
   seed: `${LOAD.criticalServices}
 | summarize total = count(), ok = countIf(entity_ids != "-")`,
 
-  // IN-13: deployment events, and how many carry the application_ci field the checks read.
+  // IN-13: deployment events, and how many resolve to an application (by entity tag, or the older application_ci field).
   deployments: `fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| summarize total = count(), ok = countIf(isNotNull(application_ci))`,
+${deploymentIdArrayLines()}
+| summarize total = count(), ok = countIf(arraySize(${APP_ID}) > 0)`,
 
   // IN-14: finished SDLC validation events (Site Reliability Guardian runs).
   srgEvents: `fetch events, from:now()-30d
@@ -940,7 +944,7 @@ ${expandAppId()}
 
     deployments: `fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| filter lower(application_ci) == "${a}"
+${deploymentsOfApp(a)}
 | summarize total = count()`,
 
     srgEvents: `fetch events, from:now()-30d

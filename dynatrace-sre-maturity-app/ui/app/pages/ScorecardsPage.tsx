@@ -10,7 +10,7 @@ import { useDqlWithCache } from "../hooks/useDqlWithCache";
 import { useDql } from "../hooks/useDql";
 import { useLiveCheckOverride, LiveCheckOverride } from "../hooks/useLiveCheckOverride";
 import { LevelId, LevelRecord } from "../components/checkStatus";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines, CLOUD_FIELD, appEntityIdsQuery, parseAppEntityIds, logsLookupForApp } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines, CLOUD_FIELD, appEntityIdsQuery, parseAppEntityIds, logsLookupForApp, deploymentAppIdLines } from "../queries/maturityQueries";
 
 import { SNAPSHOT_BUCKET, APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG } from "../settings/appSettings";
 interface Props {
@@ -386,17 +386,17 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 
 // CI/CD + DORA: deployments from any CI/CD platform (last 30 days), per ${APP_ID_LABEL}
 //   covers GitHub Actions CDK deployments AND Harness pipeline deployments
-//   source: CUSTOM_DEPLOYMENT events (application_ci field required)
+//   source: CUSTOM_DEPLOYMENT events, tied to the application by the tags of their entity
 | lookup [
     fetch events, from:now()-30d
     | filter event.type == "CUSTOM_DEPLOYMENT"
-    | filter isNotNull(application_ci)
+    ${deploymentAppIdLines()}
     | fieldsAdd leadMs = if(\`new-deployment\` == "true" and isNotNull(\`avg-release-age\`), toLong(\`avg-release-age\`), else: null)
     | summarize
         deployTotal = count(),
         deploySuccess = countIf(\`workflow-outcome\` == "success"),
         avgLeadMs = avg(leadMs),
-        by:{appId = lower(application_ci)}
+        by:{appId}
   ], sourceField:${APP_ID_FIELD}, lookupField:appId, fields:{deployTotal, deploySuccess, avgLeadMs}
 
 // Runbooks Linked: NOT computed here. The Documents API this check depends on
@@ -522,8 +522,8 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 | lookup [
     fetch events, from:now()-30d
     | filter event.type == "CUSTOM_DEPLOYMENT"
-    | filter isNotNull(application_ci)
-    | summarize deployCount = count(), by:{appId = lower(application_ci)}
+    ${deploymentAppIdLines()}
+    | summarize deployCount = count(), by:{appId}
   ], sourceField:${APP_ID_FIELD}, lookupField:appId, fields:{deployCount}
 
 // Signal 4: Site Reliability Guardian validations (30d)

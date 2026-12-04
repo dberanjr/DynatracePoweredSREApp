@@ -3,7 +3,7 @@
 // Keep in sync with ScorecardsPage.tsx when queries change.
 
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, appIdFromWorkflowTitle, appIdForWorkflowTitle, appIdFromNameWords, nameWordsExpr, hasTierLookup, expandAppId, cloudTagIsApp, cloudAppIdLines, canonNL, CLOUD_FIELD, logsOfAppCondition, EMPTY_APP_ENTITY_IDS, type AppEntityIds } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, appIdFromWorkflowTitle, appIdForWorkflowTitle, appIdFromNameWords, nameWordsExpr, hasTierLookup, expandAppId, cloudTagIsApp, cloudAppIdLines, canonNL, CLOUD_FIELD, logsOfAppCondition, EMPTY_APP_ENTITY_IDS, type AppEntityIds, deploymentsOfApp } from "../queries/maturityQueries";
 
 import { APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG, APP_ID_TAG_KEY } from "../settings/appSettings";
 export interface CheckDetailConfig {
@@ -922,7 +922,7 @@ ${appIdFromProblemTags()}
     facetOptions: ["prd", "stg", "qa", "dev"],
     detailQuery: (appId: string, facet?: string) => `fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| filter isNotNull(application_ci) and lower(application_ci) == lower("${appId}")${facet ? `
+${deploymentsOfApp(appId)}${facet ? `
 | filter environment == "${facet}"` : ""}
 | fieldsAdd durationSec = if(isNotNull(\`deployment-duration\`),
     round(toLong(\`deployment-duration\`) / 1000.0, decimals:0), else: null)
@@ -941,22 +941,22 @@ ${appIdFromProblemTags()}
     urlRowClickHint: "click a row to open that pipeline run in the CI platform",
     secondaryQuery: (appId: string, facet?: string) => `fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| filter isNotNull(application_ci) and lower(application_ci) == lower("${appId}")${facet ? `
+${deploymentsOfApp(appId)}${facet ? `
 | filter environment == "${facet}"` : ""}
 | fieldsAdd outcome = upper(coalesce(\`workflow-outcome\`, "unknown"))
 | summarize deploys = count(), by:{timestamp = bin(timestamp, 1d), outcome}
 | sort timestamp asc`,
     secondaryChartType: "stackedBar",
     secondaryLabel: "Deployments per day by outcome (30d)",
-    scorecardSnippet: `// Accepts every CUSTOM_DEPLOYMENT event, not just CDK 'cdk deploy' runs,
-// so any CI/CD platform reporting application_ci is counted.
+    scorecardSnippet: `// Accepts every CUSTOM_DEPLOYMENT event, from any CI/CD platform. An event belongs to the application whose tag key
+// is in its entity_tags (or, for older senders, whose ID is in application_ci).
 fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| filter isNotNull(application_ci)
+| <resolve the application ID from entity_tags / application_ci>
 | summarize
     deployTotal   = count(),
     deploySuccess = countIf(\`workflow-outcome\` == "success"),
-  by:{appId = lower(application_ci)}
+  by:{appId}
 
 // Pass: deployTotal > 0`,
   },
@@ -1205,7 +1205,7 @@ fetch dt.davis.problems, from:now()-7d
     facetOptions: ["prd", "stg", "qa", "dev"],
     detailQuery: (appId: string, facet?: string) => `fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| filter isNotNull(application_ci) and lower(application_ci) == lower("${appId}")${facet ? `
+${deploymentsOfApp(appId)}${facet ? `
 | filter environment == "${facet}"` : ""}
 | fieldsAdd leadMs = if(\`new-deployment\` == "true" and isNotNull(\`avg-release-age\`),
     toLong(\`avg-release-age\`), else: null)
@@ -1227,7 +1227,7 @@ fetch dt.davis.problems, from:now()-7d
     urlRowClickHint: "click a row to open that repository",
     secondaryQuery: (appId: string, facet?: string) => `fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| filter isNotNull(application_ci) and lower(application_ci) == lower("${appId}")${facet ? `
+${deploymentsOfApp(appId)}${facet ? `
 | filter environment == "${facet}"` : ""}
 | fieldsAdd leadMs = if(\`new-deployment\` == "true" and isNotNull(\`avg-release-age\`),
     toLong(\`avg-release-age\`), else: null)
@@ -1249,14 +1249,14 @@ fetch dt.davis.problems, from:now()-7d
     scorecardSnippet: `// DORA metrics derived from CUSTOM_DEPLOYMENT events.
 fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| filter isNotNull(application_ci)
+| <resolve the application ID from entity_tags / application_ci>
 | fieldsAdd leadMs = if(\`new-deployment\` == "true" and isNotNull(\`avg-release-age\`),
     toLong(\`avg-release-age\`), else: null)
 | summarize
     deployTotal   = count(),
     deploySuccess = countIf(\`workflow-outcome\` == "success"),
     avgLeadMs     = avg(leadMs),
-  by:{appId = lower(application_ci)}
+  by:{appId}
 | fieldsAdd avgLeadDays = round(avgLeadMs / 86400000.0, decimals:1)
 
 // Pass: deployTotal > 0
@@ -1453,7 +1453,7 @@ ${cloudAppIdLines(CLOUD_FIELD)}
     guardianRowClick: true,
     secondaryQuery: (appId: string) => `fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| filter isNotNull(application_ci) and lower(application_ci) == lower("${appId}")
+${deploymentsOfApp(appId)}
 | fieldsAdd series = "Deployments"
 | append [
     fetch events, from:now()-30d
@@ -1470,8 +1470,8 @@ ${cloudAppIdLines(CLOUD_FIELD)}
     scorecardSnippet: `// Deployments (same source as the L3 CI/CD check)
 fetch events, from:now()-30d
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| filter isNotNull(application_ci)
-| summarize deployCount = count(), by:{appId = lower(application_ci)}
+| <resolve the application ID from entity_tags / application_ci>
+| summarize deployCount = count(), by:{appId}
 
 // Site Reliability Guardian validations. SRG emits SDLC_EVENTs carrying
 // dt.srg.tags; trigger.type separates a deploy-triggered guardian (the

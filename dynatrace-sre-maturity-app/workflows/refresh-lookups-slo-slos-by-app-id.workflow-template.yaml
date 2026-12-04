@@ -76,6 +76,7 @@ workflow:
             const keyOk = /^[A-Za-z_][A-Za-z0-9_./-]*$/;
             const tagKeys = Array.from(new Set((text('tagKeys') || text('appIdKey')).split(',').map((k) => k.trim()).filter(Boolean)));
             if (!tagKeys.length || !tagKeys.every((k) => keyOk.test(k))) throw new Error(APP_CONFIG_PATH + ' has no valid tagKeys (found "' + text('tagKeys') + '"). Fix them in the app under Settings.');
+            const logAttrNames = Array.from(new Set(text('logAttrNames').split(',').map((k) => k.trim()).filter((k) => keyOk.test(k))));
             const cloudTagKey = text('cloudTagKey') || tagKeys[0];
             if (!keyOk.test(cloudTagKey)) throw new Error(APP_CONFIG_PATH + ' has an invalid cloudTagKey "' + cloudTagKey + '".');
             const idMaxLength = Number(raw.idMaxLength);
@@ -83,7 +84,7 @@ workflow:
             let idColumns = [];
             try { idColumns = JSON.parse(text('sourceIdColumns') || '[]'); } catch (e) { idColumns = []; }
             const hasAltIds = Array.isArray(idColumns) && idColumns.some((c) => String(c).trim());
-            return { tagKeys, appIdKey: tagKeys[0], cloudTagKey, idMaxLength, hasAltIds, raw, text };
+            return { tagKeys, logAttrNames, appIdKey: tagKeys[0], cloudTagKey, idMaxLength, hasAltIds, raw, text };
           }
 
           function applyAppConfig(text, c) {
@@ -91,13 +92,14 @@ workflow:
               const one = (k) => 'matchesPhrase(' + arr + ', "*' + k + '*")';
               return c.tagKeys.length === 1 ? one(c.tagKeys[0]) : '(' + c.tagKeys.map(one).join(' or ') + ')';
             };
+            const logAttrs = Array.from(new Set([...c.tagKeys, ...c.logAttrNames]));
             const canon = (field) => CANON_LINES.split('__F__').join(field);
             return text
               .replace(/__TAGHIT__\(([^()]*)\)/g, (m, arr) => hit(arr))
               .replace(/__CANON__\((\w+)\)/g, (m, field) => (c.hasAltIds ? canon(field) : ''))
               .split('__EXPAND_APPID__').join(c.hasAltIds ? '| expand appId\n' + canon('appId') + '\n| dedup id, appId' : '| expand appId')
-              .split('__LOGATTRHIT__').join(c.tagKeys.map((k) => 'isNotNull(`' + k + '`)').join(' or '))
-              .split('__LOGATTRID__').join('lower(coalesce(' + c.tagKeys.map((k) => 'toString(`' + k + '`)').join(', ') + '))')
+              .split('__LOGATTRHIT__').join(logAttrs.map((k) => 'isNotNull(`' + k + '`)').join(' or '))
+              .split('__LOGATTRID__').join('lower(coalesce(' + logAttrs.map((k) => 'toString(`' + k + '`)').join(', ') + '))')
               .split('__APPIDKEY__').join(c.appIdKey)
               .split('__CLOUDTAGFIELD__').join(/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.cloudTagKey) ? c.cloudTagKey : '`' + c.cloudTagKey + '`')
               .split('__CLOUDTAGKEY__').join(c.cloudTagKey)

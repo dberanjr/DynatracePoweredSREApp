@@ -172,8 +172,8 @@ export const PROBES: ProbeDef[] = [
       const total = num(rec[0]?.total);
       const ok = num(rec[0]?.ok);
       if (total === 0) return { "IN-13": { status: "missing", evidence: "No deployment events in 30 days" } };
-      const o = ratio(ok, total, "deployment events carry application_ci");
-      return { "IN-13": ok === 0 ? { ...o, note: "Events exist, but none carry the application_ci field the checks read." } : o };
+      const o = ratio(ok, total, "deployment events resolve to an application (by entity tag or application_ci)");
+      return { "IN-13": ok === 0 ? { ...o, note: "Events exist, but none resolve to an application: their entity carries no tag key from Settings and they have no application_ci field." } : o };
     },
   },
   {
@@ -241,7 +241,7 @@ export const INPUTS: InputDef[] = [
   { id: "IN-10", name: "SLO dashboards named", description: "SLO dashboards follow the naming convention that identifies their application.", fix: `Name SLO dashboards with the ${APP_ID_LABEL} as a prefix and include 'SLO'.`, probe: null },
   { id: "IN-11", name: "Runbook notebooks", description: "Runbooks are notebooks whose names identify their application.", fix: `Name runbook notebooks with the ${APP_ID_LABEL} as a prefix and include 'Runbook'.`, probe: null },
   { id: "IN-12", name: "Critical-services seed", description: "The critical-services list has rows, and they resolve to real Dynatrace entities.", fix: "List the application's critical endpoints or services on the Lookups tab, using names Dynatrace actually sees.", probe: "seed" },
-  { id: "IN-13", name: "Deployment events", description: "Deployments are reported as events that carry an application_ci field.", fix: `Send a CUSTOM_DEPLOYMENT event from the deployment pipeline, with the ${APP_ID_LABEL} in application_ci.`, probe: "deployments" },
+  { id: "IN-13", name: "Deployment events", description: "Deployments are reported as CUSTOM_DEPLOYMENT events for an entity tagged with one of the tag keys from Settings (or carrying the older application_ci field).", fix: `Send a CUSTOM_DEPLOYMENT event from the deployment pipeline, for an entity tagged with the ${APP_ID_LABEL} tag key (or with the ${APP_ID_LABEL} in application_ci).`, probe: "deployments" },
   { id: "IN-14", name: "Guardian validation events", description: "Site Reliability Guardian runs are reported as SDLC validation events.", fix: "Run Site Reliability Guardian validations from pipelines so they emit SDLC validation events.", probe: "srgEvents" },
   { id: "IN-15", name: "Alert routing", description: "Alert-routing workflows follow the naming the L3 ITSM check reads.", fix: "Name alert-routing workflows '<code> Production Dynatrace Alerts', or change the check to read the naming in use.", probe: "alertRouting" },
   { id: "IN-16", name: "Automation naming", description: "Automation workflows have titles that identify their application.", fix: `Start Automation workflow titles with the ${APP_ID_LABEL}, or with an application name listed in the ${APP_ID_LABEL} map.`, probe: "workflows" },
