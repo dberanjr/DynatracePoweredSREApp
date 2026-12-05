@@ -298,7 +298,7 @@ Workflows to deploy:
 | Workflow | Writes | Schedule |
 |---|---|---|
 | DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb (application catalog from your AppId source table) (step 2.2) | `/lookups/dtsrepoweredapp/cmdb` | daily |
-| DT-SRE APP: Seed /lookups/dtsrepoweredapp/entity_severity (starter list of user-facing services) (optional, step 2.4) | `/lookups/dtsrepoweredapp/entity_severity` (only if it is missing, a placeholder or an earlier starter) | none; run manually |
+| DT-SRE APP: Seed /lookups/dtsrepoweredapp/entity_severity (starter list of user-facing services) (optional, step 2.4) | `/lookups/dtsrepoweredapp/entity_severity` (only if it is missing, a placeholder or an earlier starter) | daily 05:30 UTC |
 | DT-SRE APP: Refresh /lookups/dtsrepoweredapp/critical_services (entity_severity resolved to entity IDs) | `/lookups/dtsrepoweredapp/critical_services` | none; run manually |
 | DT-SRE APP: Refresh /lookups/dtsrepoweredapp/guardians (SRG by AppId) | `/lookups/dtsrepoweredapp/guardians` | daily |
 | DT-SRE APP: Refresh /lookups/dtsrepoweredapp/slo_dashboards (SLO dashboards by AppId) | `/lookups/dtsrepoweredapp/slo_dashboards` | daily |

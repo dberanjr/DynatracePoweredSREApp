@@ -9,10 +9,18 @@ workflow:
   title: 'DT-SRE APP: Refresh /lookups/dtsrepoweredapp/critical_services (entity_severity resolved to entity IDs)'
   description: Resolves every row of /lookups/dtsrepoweredapp/entity_severity to the Dynatrace entity
     ID(s) it refers to over a rolling 24h window, covering all application IDs in the source
-    list, and publishes the result as /lookups/dtsrepoweredapp/critical_services. No schedule attached
-    yet - run manually.
+    list, and publishes the result as /lookups/dtsrepoweredapp/critical_services. Runs daily at 05:30 UTC,
+    after the catalog build and before the daily snapshot.
   schemaVersion: 4
-  trigger: {}
+  trigger:
+    schedule:
+      isActive: true
+      trigger:
+        cron: 30 5 * * *
+        type: cron
+      filterParameters: {}
+      timezone: UTC
+      inputs: {}
   result: null
   type: STANDARD
   input: {}
