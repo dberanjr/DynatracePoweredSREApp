@@ -284,6 +284,8 @@ export interface SreConfig {
   appIdField: string;
   /** Entity tag keys that carry the application ID (`<key>:<id>`); any one of them identifies the application. The first is the primary. */
   tagKeys: string[];
+  /** Extra log attribute names (beyond the tag keys) whose value is the application ID, e.g. sb_utan. Empty = off. */
+  logAttrNames: string[];
   /** True while generating a workflow: tag-key fragments are left as runtime markers (see maturityQueries.ts, _runtime-config.snippet.js). */
   tagKeysRuntime: boolean;
   /** Tag key on cloud resources (smartscapeNodes: AWS tags, Azure tags, GCP labels) and guardians. */
@@ -312,7 +314,7 @@ export const normalizeIdMaxLength = (v: unknown): number => {
   return Number.isInteger(n) && n >= 1 && n <= 64 ? n : DEFAULT_ID_MAX_LENGTH;
 };
 
-export function resolveConfig(tagKeys: string[], lookups: LookupSettings, catalog: CatalogSettings = defaultCatalogSettings(), cloudTagKeyOverride = "", idMaxLength = DEFAULT_ID_MAX_LENGTH, tagKeysRuntime = false, hasAltIds = false): SreConfig {
+export function resolveConfig(tagKeys: string[], lookups: LookupSettings, catalog: CatalogSettings = defaultCatalogSettings(), cloudTagKeyOverride = "", idMaxLength = DEFAULT_ID_MAX_LENGTH, tagKeysRuntime = false, hasAltIds = false, logAttrNames: string[] = []): SreConfig {
   const appIdField = DEFAULT_APP_ID_FIELD;
   const keys = tagKeys.length ? tagKeys : [DEFAULT_TAG_KEY];
   const loads = {} as Record<LookupKey, string>;
@@ -324,6 +326,7 @@ export function resolveConfig(tagKeys: string[], lookups: LookupSettings, catalo
   return {
     appIdField,
     tagKeys: keys,
+    logAttrNames,
     tagKeysRuntime,
     hasAltIds,
     cloudTagKey: resolveCloudTagKey(keys[0], cloudTagKeyOverride),
@@ -382,6 +385,8 @@ export const MAX_ID_COLUMNS = 5;
 
 export interface SharedSettings {
   tagKeys: string[];
+  /** Extra log attribute names that hold the application ID (optional; empty = off). */
+  logAttrNames: string[];
   cloudTagKey: string;
   idMaxLength: number;
   appIdLabel: string;
@@ -439,6 +444,7 @@ const oneLine = (v: string): string => v.replace(/[\r\n\t^]/g, " ").trim();
 export function serializeSharedSettings(s: SharedSettings): Array<[string, string]> {
   const rows: Array<[string, string]> = [
     ["tagKeys", s.tagKeys.join(",")],
+    ["logAttrNames", s.logAttrNames.join(",")],   // blank = off
     ["cloudTagKey", s.cloudTagKey],   // blank = same as the first tag key
     ["idMaxLength", String(s.idMaxLength)],
     ["appIdLabel", s.appIdLabel],
@@ -487,6 +493,7 @@ export function parseSharedSettings(rows: Array<{ key?: unknown; value?: unknown
   const display = json("catalogDisplay");
   return {
     tagKeys: tagKeys.length ? tagKeys : [DEFAULT_TAG_KEY],
+    logAttrNames: parseTagKeys(text("logAttrNames")),
     cloudTagKey: text("cloudTagKey") && !validateTagKey(text("cloudTagKey")) ? text("cloudTagKey") : "",
     idMaxLength: normalizeIdMaxLength(text("idMaxLength")),
     appIdLabel: text("appIdLabel") || "Application ID",

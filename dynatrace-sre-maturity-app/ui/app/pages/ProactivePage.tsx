@@ -6,7 +6,7 @@ import { ChartCard } from "../components/ChartCard";
 import { TableCard } from "../components/TableCard";
 
 import { APP_ID_FIELD } from "../settings/appSettings";
-import { parseAppIdFromTags } from "../queries/maturityQueries";
+import { parseAppIdFromTags, deploymentsOfApp } from "../queries/maturityQueries";
 interface Props {
   appId: string;
   timeframe: { from: string; to: string };
@@ -25,12 +25,8 @@ ${parseAppIdFromTags("affected_entity_tags")}
 
   // ── KPI queries ──
   const deploymentsQuery = `fetch events, ${tf}
-| filter event.kind == "DAVIS_EVENT"
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| expand affected_entity_tags
-${parseAppIdFromTags("affected_entity_tags")}
-| filter isNotNull(appId)
-| filter lower(appId) == lower("${appId}")
+${deploymentsOfApp(appId)}
 | summarize \`Count\` = count()`;
 
   const resourceContentionCountQuery = `${eventFilter}
@@ -64,12 +60,8 @@ ${parseAppIdFromTags("tags")}
 
   // ── Chart queries ──
   const deploymentTrendQuery = `fetch events, ${tf}
-| filter event.kind == "DAVIS_EVENT"
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| expand affected_entity_tags
-${parseAppIdFromTags("affected_entity_tags")}
-| filter isNotNull(appId)
-| filter lower(appId) == lower("${appId}")
+${deploymentsOfApp(appId)}
 | makeTimeseries Deployments = count()`;
 
   const resourceTrendQuery = `${eventFilter}

@@ -6,6 +6,9 @@ This runbook is the ordered checklist for standing the app up for a new customer
 in [HOW-TO-USE.md](HOW-TO-USE.md) (what each level checks, the Lookups tab, day-to-day use) or the
 [README](../README.md) (architecture, Settings reference). Follow those links when a step says "see".
 
+**If the tenant already runs an older copy of the app,** do not follow this runbook as written: use
+[SIDE-BY-SIDE-INSTALL-RUNBOOK.md](SIDE-BY-SIDE-INSTALL-RUNBOOK.md) so nothing that exists is changed.
+
 **To brief a customer before you start,** copy [customer-deployment-overview.md](customer-deployment-overview.md): it
 lists what will be added to their tenant, the service-user policy and what you need from them.
 
@@ -295,7 +298,7 @@ Workflows to deploy:
 | Workflow | Writes | Schedule |
 |---|---|---|
 | DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb (application catalog from your AppId source table) (step 2.2) | `/lookups/dtsrepoweredapp/cmdb` | daily |
-| DT-SRE APP: Seed /lookups/dtsrepoweredapp/entity_severity (starter list of user-facing services) (optional, step 2.4) | `/lookups/dtsrepoweredapp/entity_severity` (only if it is missing, a placeholder or an earlier starter) | none; run manually |
+| DT-SRE APP: Seed /lookups/dtsrepoweredapp/entity_severity (starter list of user-facing services) (optional, step 2.4) | `/lookups/dtsrepoweredapp/entity_severity` (only if it is missing, a placeholder or an earlier starter) | daily 05:30 UTC |
 | DT-SRE APP: Refresh /lookups/dtsrepoweredapp/critical_services (entity_severity resolved to entity IDs) | `/lookups/dtsrepoweredapp/critical_services` | none; run manually |
 | DT-SRE APP: Refresh /lookups/dtsrepoweredapp/guardians (SRG by AppId) | `/lookups/dtsrepoweredapp/guardians` | daily |
 | DT-SRE APP: Refresh /lookups/dtsrepoweredapp/slo_dashboards (SLO dashboards by AppId) | `/lookups/dtsrepoweredapp/slo_dashboards` | daily |

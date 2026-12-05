@@ -3,14 +3,14 @@ import ReactDOM from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { ProgressCircle } from "@dynatrace/strato-components-preview/content";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
-import { useAppFunction } from "../hooks/useDql";
+import { useAppFunction, useDql } from "../hooks/useDql";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
 import { CHECK_DETAIL_CONFIGS, LEVEL_META, CheckDetailConfig } from "./checkDetailConfigs";
 import { HardcodedBadge } from "./HardcodedBadge";
 import { SmartscapeViewMenu } from "./SmartscapeViewMenu";
 
 import { APP_ID_FIELD, APP_ID_TAG_KEYS, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG, SLO_ID_FROM_COLUMN } from "../settings/appSettings";
-import { cloudTagIsApp } from "../queries/maturityQueries";
+import { cloudTagIsApp, CLOUD_FIELD, appEntityIdsQuery, parseAppEntityIds, type AppEntityIds } from "../queries/maturityQueries";
 interface Props {
   checkKey: string;
   currentValue: string;
@@ -807,17 +807,21 @@ function DataPanel({
   accentColor,
   scrollable,
   facet,
+  ids,
+  idsPending,
 }: {
   config: CheckDetailConfig | undefined;
   appId: string;
   accentColor: string;
   scrollable?: boolean;
   facet?: string;
+  ids?: AppEntityIds;
+  idsPending?: boolean;
 }) {
   // The facet is injected into the query rather than filtered client-side:
   // aggregated columns (success rate, average lead time) cannot be correctly
   // re-derived from an already-summarised result set.
-  const query = config?.detailQuery ? config.detailQuery(appId, facet) : `data record(none = true)`;
+  const query = config?.detailQuery && !idsPending ? config.detailQuery(appId, facet, ids) : `data record(none = true)`;
   const dqlResult = useDqlWithCache({ query });
 
   const appFn = config?.appFunction;
@@ -1490,8 +1494,8 @@ function useAppInfo(appId: string) {
 // resources span multiple accounts.
 function useCloudAccountInfo(appId: string) {
   const query = `smartscapeNodes "AWS*"
-| fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
-${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
+| fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
+${cloudTagIsApp(CLOUD_FIELD, `lower("${appId}")`)}
 | summarize accountIds = collectDistinct(aws.account.id)
 | expand accountIds
 | lookup [
@@ -1514,6 +1518,16 @@ ${cloudTagIsApp(APP_ID_CLOUD_TAG, `lower("${appId}")`)}
 
 export function CheckDetailModal({ checkKey, currentValue, appId, accentColor, onClose, siblings, onNavigate }: Props) {
   const config = CHECK_DETAIL_CONFIGS[checkKey];
+  // The log check filters logs by the application's entity IDs, so resolve them first (only for that check).
+  const needsEntityIds = checkKey === "3. Logs Correlated";
+  const { data: entityIdsData, isLoading: entityIdsLoading } = useDql({
+    query: needsEntityIds && appId ? appEntityIdsQuery(appId) : "data record(skip = true) | limit 0",
+  });
+  const entityIds = React.useMemo(
+    () => parseAppEntityIds(entityIdsData?.records as Record<string, unknown>[] | undefined),
+    [entityIdsData]
+  );
+  const idsPending = needsEntityIds && entityIdsLoading;
   // null = "All". Reset whenever the modal switches to a different check so a
   // filter chosen on one check doesn't silently carry over to the next.
   const [facet, setFacet] = React.useState<string | null>(null);
@@ -2018,7 +2032,7 @@ export function CheckDetailModal({ checkKey, currentValue, appId, accentColor, o
                 `name` change — its data is always {appId}, which doesn't vary
                 between checks. Forcing a remount here re-triggers the
                 mount-time fetch for whichever appFunction the new check uses. */}
-            <DataPanel key={checkKey} config={config} appId={appId} accentColor={accentColor} facet={facet ?? undefined} scrollable={!!config?.secondaryQuery || !!config?.secondaryAppFunction || !!config?.serviceMapRowClick || !!config?.cloudResourceRowClick || !!config?.dependenciesRowClick} />
+            <DataPanel key={checkKey} config={config} appId={appId} accentColor={accentColor} facet={facet ?? undefined} ids={entityIds} idsPending={idsPending} scrollable={!!config?.secondaryQuery || !!config?.secondaryAppFunction || !!config?.serviceMapRowClick || !!config?.cloudResourceRowClick || !!config?.dependenciesRowClick} />
             {(config?.secondaryQuery || config?.secondaryAppFunction) && (
               <>
                 <div
@@ -2060,7 +2074,7 @@ export function CheckDetailModal({ checkKey, currentValue, appId, accentColor, o
                 >
                   <SecondaryDataPanel
                     key={checkKey}
-                    query={config.secondaryQuery ? config.secondaryQuery(appId, facet ?? undefined) : `data record(none = true)`}
+                    query={config.secondaryQuery && !idsPending ? config.secondaryQuery(appId, facet ?? undefined, entityIds) : `data record(none = true)`}
                     appId={appId}
                     appFunction={config.secondaryAppFunction}
                     chartType={config.secondaryChartType ?? "bar"}

@@ -7,7 +7,7 @@ __RUNTIME_CONFIG__
 // `npm run generate:workflows`; the template for this script is scripts/workflow-scripts/seed-entity-severity.script.template.js.
 //
 // Builds a STARTER list of critical services, for a customer that has not supplied one yet: for each top-tier application
-// (cmdb business_criticality == "Yes"), its services that are
+// (a cmdb tier that Settings -> Tier values marks as critical; "yes" if none is set), its services that are
 //   - called by a real-user application (web, mobile or custom)  -> severity "high"
 //   - web entry points that no other service calls               -> severity "medium"
 // and writes them to /lookups/dtsrepoweredapp/entity_severity, which the "critical_services" workflow resolves to entity IDs.
@@ -47,7 +47,16 @@ async function runDql(rawQuery, maxResultRecords) {
 
 __APP_ID_RESOLVER__
 
-const SEED_QUERY = [
+// Tier values (lower case) that Settings marks as critical. The tier column of the cmdb holds the customer's own values
+// ("Yes", "1 - most critical", ...), so they cannot be hard-coded. Falls back to "yes" when none is configured.
+function criticalTierValues() {
+  let tiers = [];
+  try { tiers = (JSON.parse(CFG.text('catalogDisplay') || '{}').tiers) || []; } catch (e) { tiers = []; }
+  const vals = tiers.filter((t) => t && t.critical && typeof t.value === 'string' && t.value.trim()).map((t) => t.value.trim().toLowerCase());
+  return vals.length ? vals : ['yes'];
+}
+
+const buildSeedQuery = () => [
   'fetch dt.entity.service, from:' + WINDOW,
   '| fieldsAdd byApp = coalesce(called_by[dt.entity.application], called_by[dt.entity.mobile_application], called_by[dt.entity.custom_application])',
   '| fieldsAdd calledByService = called_by[dt.entity.service]',
@@ -57,7 +66,7 @@ const SEED_QUERY = [
   '| filter stringLength(appId) <= __IDMAX__',
   '| lookup [',
   '    ' + LOAD_CMDB,
-  '    | filter business_criticality == "Yes"',
+  '    | filter in(lower(business_criticality), array(' + criticalTierValues().map((v) => JSON.stringify(v)).join(', ') + '))',
   '    | fields appId, name',
   '  ], sourceField:appId, lookupField:appId, fields:{appName = name}',
   '| filter isNotNull(appName)',
@@ -92,7 +101,7 @@ export default async function () {
   }
 
   // 2. derive the starter list
-  const recs = await runDql(SEED_QUERY, 20000);
+  const recs = await runDql(buildSeedQuery(), 20000);
   const perApp = new Map();
   for (const r of recs) {
     const appId = clean(r.appId).toLowerCase();
@@ -114,7 +123,7 @@ export default async function () {
     }
   }
   if (!lines.length) {
-    throw new Error('No user-facing services found for any top-tier application (cmdb business_criticality == "Yes"). Nothing written. Check that the cmdb table has top-tier rows and that services carry the application ID tag.');
+    throw new Error('No user-facing services found for any top-tier application (a tier marked critical in Settings: ' + criticalTierValues().join(', ') + '). Nothing written. Check that the cmdb table has rows with those tier values and that services carry the application ID tag.');
   }
 
   // 3. publish: row_key is the lookup field because Grail keeps one row per lookup value (see the runbook)

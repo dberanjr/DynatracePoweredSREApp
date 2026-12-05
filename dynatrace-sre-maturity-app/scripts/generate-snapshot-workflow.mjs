@@ -13,7 +13,7 @@
 // TARGETS: workflows/*.workflow-template.yaml. Each target rewrites only the `script` of the workflow's one
 //          task and leaves the rest of the YAML byte for byte as it was.
 // GENERIC: every workflow is identical for all customers. Their queries carry markers and placeholders (__TAGHIT__(...),
-//          __APPIDKEY__, __CLOUDTAGKEY__, __IDMAX__) that each workflow fills in at run time from
+//          __APPIDKEY__, __CLOUDTAGKEY__, __CLOUDTAGFIELD__, __IDMAX__) that each workflow fills in at run time from
 //          /lookups/dtsrepoweredapp/config, which the app's Settings page writes. The catalog workflow also reads its source
 //          table and column mapping from there.
 
@@ -39,7 +39,7 @@ const toTemplateLiteral = (s) => "`" + s.replace(/\\/g, "\\\\").replace(/`/g, "\
 const pathOf = (key) => core.LOOKUP_DEFS[key].defaultPath;
 
 // Left in the generated script on purpose; the workflow fills them in at run time.
-const RUNTIME_PLACEHOLDERS = new Set(["__APPIDKEY__", "__CLOUDTAGKEY__", "__IDMAX__", "__TAGHIT__", "__CANON__", "__EXPAND_APPID__", "__F__"]);
+const RUNTIME_PLACEHOLDERS = new Set(["__APPIDKEY__", "__CLOUDTAGKEY__", "__CLOUDTAGFIELD__", "__LOGATTRHIT__", "__LOGATTRID__", "__IDMAX__", "__TAGHIT__", "__CANON__", "__EXPAND_APPID__", "__F__"]);
 const RUNTIME_SNIPPET = readFileSync(join(root, "scripts/workflow-scripts/_runtime-config.snippet.js"), "utf8").replace(/\s+$/, "");
 
 const fill = (script, vars) => {

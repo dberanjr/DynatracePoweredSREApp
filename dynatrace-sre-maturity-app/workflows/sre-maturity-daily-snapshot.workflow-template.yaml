@@ -71,6 +71,7 @@ workflow:
             const keyOk = /^[A-Za-z_][A-Za-z0-9_./-]*$/;
             const tagKeys = Array.from(new Set((text('tagKeys') || text('appIdKey')).split(',').map((k) => k.trim()).filter(Boolean)));
             if (!tagKeys.length || !tagKeys.every((k) => keyOk.test(k))) throw new Error(APP_CONFIG_PATH + ' has no valid tagKeys (found "' + text('tagKeys') + '"). Fix them in the app under Settings.');
+            const logAttrNames = Array.from(new Set(text('logAttrNames').split(',').map((k) => k.trim()).filter((k) => keyOk.test(k))));
             const cloudTagKey = text('cloudTagKey') || tagKeys[0];
             if (!keyOk.test(cloudTagKey)) throw new Error(APP_CONFIG_PATH + ' has an invalid cloudTagKey "' + cloudTagKey + '".');
             const idMaxLength = Number(raw.idMaxLength);
@@ -78,7 +79,7 @@ workflow:
             let idColumns = [];
             try { idColumns = JSON.parse(text('sourceIdColumns') || '[]'); } catch (e) { idColumns = []; }
             const hasAltIds = Array.isArray(idColumns) && idColumns.some((c) => String(c).trim());
-            return { tagKeys, appIdKey: tagKeys[0], cloudTagKey, idMaxLength, hasAltIds, raw, text };
+            return { tagKeys, logAttrNames, appIdKey: tagKeys[0], cloudTagKey, idMaxLength, hasAltIds, raw, text };
           }
 
           function applyAppConfig(text, c) {
@@ -86,12 +87,16 @@ workflow:
               const one = (k) => 'matchesPhrase(' + arr + ', "*' + k + '*")';
               return c.tagKeys.length === 1 ? one(c.tagKeys[0]) : '(' + c.tagKeys.map(one).join(' or ') + ')';
             };
+            const logAttrs = Array.from(new Set([...c.tagKeys, ...c.logAttrNames]));
             const canon = (field) => CANON_LINES.split('__F__').join(field);
             return text
               .replace(/__TAGHIT__\(([^()]*)\)/g, (m, arr) => hit(arr))
               .replace(/__CANON__\((\w+)\)/g, (m, field) => (c.hasAltIds ? canon(field) : ''))
               .split('__EXPAND_APPID__').join(c.hasAltIds ? '| expand appId\n' + canon('appId') + '\n| dedup id, appId' : '| expand appId')
+              .split('__LOGATTRHIT__').join(logAttrs.map((k) => 'isNotNull(`' + k + '`)').join(' or '))
+              .split('__LOGATTRID__').join('lower(coalesce(' + logAttrs.map((k) => 'toString(`' + k + '`)').join(', ') + '))')
               .split('__APPIDKEY__').join(c.appIdKey)
+              .split('__CLOUDTAGFIELD__').join(/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.cloudTagKey) ? c.cloudTagKey : '`' + c.cloudTagKey + '`')
               .split('__CLOUDTAGKEY__').join(c.cloudTagKey)
               .split('__IDMAX__').join(String(c.idMaxLength));
           }
@@ -258,33 +263,10 @@ workflow:
                   fullStackCount = countIf(monitoringMode == "FULL_STACK" or isNull(monitoringMode)),
                   by:{appId}
             ], sourceField:appId, lookupField:appId, fields:{hostCount, fullStackCount}
+          // Cluster-name-prefix detection (same as the L1 scorecard): workloads are often tagged with a sub-application's ID.
           | lookup [
-              fetch dt.entity.cloud_application
-              | fieldsAdd appIdTagged = arrayDistinct(
-              iCollectArray(
-                splitString(
-                  arrayRemoveNulls(
-                    iCollectArray(
-                      if(__TAGHIT__(tags[]), lower(tags[]))
-                    )
-                  )[], ":"
-                )[1]
-              )
-            )
-          | fieldsAdd appIdName = lower(arrayFirst(splitString(replaceString(arrayFirst(arrayRemoveNulls(iCollectArray(if(startsWith(lower(tags[]), "application:"), substring(tags[], from: 12))))), "\\\\", ""), "::")))
-          | lookup [
-              load "/lookups/dtsrepoweredapp/app_map"
-              | fields app_name, appId
-            ], sourceField:appIdName, lookupField:app_name, fields:{appIdMapped = appId}
-          | fieldsAdd appId = arrayDistinct(
-              iCollectArray(
-                splitString(
-                  arrayConcat(appIdTagged, if(isNotNull(appIdMapped), array(lower(appIdMapped)), else: array()))[], ","
-                )[0]
-              )
-            )
-          | fieldsRemove appIdTagged, appIdName, appIdMapped
-              __EXPAND_APPID__
+              fetch dt.entity.kubernetes_cluster
+              | fieldsAdd appId = lower(splitString(entity.name, "-")[0])
               | summarize k8sCount = count(), by:{appId}
             ], sourceField:appId, lookupField:appId, fields:{k8sCount}
           | lookup [
@@ -313,26 +295,104 @@ workflow:
               | summarize k8sScopedLogs = count(), by:{appId}
             ], sourceField:appId, lookupField:appId, fields:{k8sScopedLogs}
           | lookup [
-              fetch logs, samplingRatio:1000
-              | filter isNotNull(appId)
-              | summarize logCount = count(), by:{appId}
-            ], sourceField:appId, lookupField:appId, fields:{logCount}
-          | lookup [
-              smartscapeNodes "AWS*"
-              | fieldsFlatten \`tags:aws\`, fields:{__CLOUDTAGKEY__}
-              | append [
-                  smartscapeNodes "AZURE*"
-                  | fieldsFlatten \`tags:azure\`, fields:{__CLOUDTAGKEY__}
-                ]
-              | append [
-                  smartscapeNodes "GCP*"
-                  | fieldsFlatten \`tags:gcp_labels\`, fields:{__CLOUDTAGKEY__}
-                ]
-              | filter isNotNull(__CLOUDTAGKEY__)
-              | fieldsAdd appId = lower(__CLOUDTAGKEY__)
+              fetch logs, samplingRatio:1000, from:now()-2h
+              | filter isNotNull(dt.entity.host) or isNotNull(dt.entity.cloud_application) or isNotNull(dt.entity.service) or (__LOGATTRHIT__)
+              | fieldsAdd logAttrId = __LOGATTRID__
+              | summarize logCount = count(), by:{logHost = dt.entity.host, logWorkload = dt.entity.cloud_application, logService = dt.entity.service, logAttrId}
+              | lookup [
+                  fetch dt.entity.host
+                  | fieldsAdd appIdTagged = arrayDistinct(
+                  iCollectArray(
+                    splitString(
+                      arrayRemoveNulls(
+                        iCollectArray(
+                          if(__TAGHIT__(tags[]), lower(tags[]))
+                        )
+                      )[], ":"
+                    )[1]
+                  )
+                )
+              | fieldsAdd appIdName = lower(arrayFirst(splitString(replaceString(arrayFirst(arrayRemoveNulls(iCollectArray(if(startsWith(lower(tags[]), "application:"), substring(tags[], from: 12))))), "\\\\", ""), "::")))
+              | lookup [
+                  load "/lookups/dtsrepoweredapp/app_map"
+                  | fields app_name, appId
+                ], sourceField:appIdName, lookupField:app_name, fields:{appIdMapped = appId}
+              | fieldsAdd appId = arrayDistinct(
+                  iCollectArray(
+                    splitString(
+                      arrayConcat(appIdTagged, if(isNotNull(appIdMapped), array(lower(appIdMapped)), else: array()))[], ","
+                    )[0]
+                  )
+                )
+              | fieldsRemove appIdTagged, appIdName, appIdMapped
+                  | fields id, appId
+                ], sourceField:logHost, lookupField:id, fields:{hostApp = appId}
+              | lookup [
+                  fetch dt.entity.cloud_application
+                  | fieldsAdd appIdTagged = arrayDistinct(
+                  iCollectArray(
+                    splitString(
+                      arrayRemoveNulls(
+                        iCollectArray(
+                          if(__TAGHIT__(tags[]), lower(tags[]))
+                        )
+                      )[], ":"
+                    )[1]
+                  )
+                )
+              | fieldsAdd appIdName = lower(arrayFirst(splitString(replaceString(arrayFirst(arrayRemoveNulls(iCollectArray(if(startsWith(lower(tags[]), "application:"), substring(tags[], from: 12))))), "\\\\", ""), "::")))
+              | lookup [
+                  load "/lookups/dtsrepoweredapp/app_map"
+                  | fields app_name, appId
+                ], sourceField:appIdName, lookupField:app_name, fields:{appIdMapped = appId}
+              | fieldsAdd appId = arrayDistinct(
+                  iCollectArray(
+                    splitString(
+                      arrayConcat(appIdTagged, if(isNotNull(appIdMapped), array(lower(appIdMapped)), else: array()))[], ","
+                    )[0]
+                  )
+                )
+              | fieldsRemove appIdTagged, appIdName, appIdMapped
+                  | fields id, appId
+                ], sourceField:logWorkload, lookupField:id, fields:{workloadApp = appId}
+              | lookup [
+                  fetch dt.entity.service
+                  | fieldsAdd appIdTagged = arrayDistinct(
+                  iCollectArray(
+                    splitString(
+                      arrayRemoveNulls(
+                        iCollectArray(
+                          if(__TAGHIT__(tags[]), lower(tags[]))
+                        )
+                      )[], ":"
+                    )[1]
+                  )
+                )
+              | fieldsAdd appIdName = lower(arrayFirst(splitString(replaceString(arrayFirst(arrayRemoveNulls(iCollectArray(if(startsWith(lower(tags[]), "application:"), substring(tags[], from: 12))))), "\\\\", ""), "::")))
+              | lookup [
+                  load "/lookups/dtsrepoweredapp/app_map"
+                  | fields app_name, appId
+                ], sourceField:appIdName, lookupField:app_name, fields:{appIdMapped = appId}
+              | fieldsAdd appId = arrayDistinct(
+                  iCollectArray(
+                    splitString(
+                      arrayConcat(appIdTagged, if(isNotNull(appIdMapped), array(lower(appIdMapped)), else: array()))[], ","
+                    )[0]
+                  )
+                )
+              | fieldsRemove appIdTagged, appIdName, appIdMapped
+                  | fields id, appId
+                ], sourceField:logService, lookupField:id, fields:{serviceApp = appId}
+              | fieldsAdd appId = arrayDistinct(arrayConcat(
+                  if(isNotNull(hostApp), hostApp, else: array()),
+                  if(isNotNull(workloadApp), workloadApp, else: array()),
+                  if(isNotNull(serviceApp), serviceApp, else: array()),
+                  if(isNotNull(logAttrId), array(logAttrId), else: array())))
+              | expand appId
           __CANON__(appId)
-              | summarize cloudCount = count(), by:{appId}
-            ], sourceField:appId, lookupField:appId, fields:{cloudCount}
+              | filter isNotNull(appId) and stringLength(appId) <= __IDMAX__
+              | summarize logCount = sum(logCount), by:{appId}
+            ], sourceField:appId, lookupField:appId, fields:{logCount}
           | lookup [
               fetch dt.entity.application, from:now()-1000d
               | fieldsAdd appIdTagged = arrayDistinct(
@@ -400,7 +460,6 @@ workflow:
               k8sScopedTracing = if(isNull(k8sScopedTracing), 0, else: k8sScopedTracing),
               k8sScopedLogs = if(isNull(k8sScopedLogs), 0, else: k8sScopedLogs),
               logCount = if(isNull(logCount), 0, else: logCount),
-              cloudCount = if(isNull(cloudCount), 0, else: cloudCount),
               rumCount = if(isNull(rumCount), 0, else: rumCount),
               synCount = if(isNull(synCount), 0, else: synCount)
           | fieldsAdd k8sHealthy = cloudNativeOperatorHealthy > 0 and k8sScopedTracing > 0 and k8sScopedLogs > 0
@@ -545,8 +604,35 @@ workflow:
           | lookup [
               fetch events, from:now()-30d
               | filter event.type == "CUSTOM_DEPLOYMENT"
-              | filter isNotNull(application_ci)
-              | summarize deployTotal = count(), by:{appId = lower(application_ci)}
+              | fieldsAdd appIdTagged = arrayDistinct(
+              iCollectArray(
+                splitString(
+                  arrayRemoveNulls(
+                    iCollectArray(
+                      if(__TAGHIT__(entity_tags[]), lower(entity_tags[]))
+                    )
+                  )[], ":"
+                )[1]
+              )
+            )
+          | fieldsAdd appIdName = lower(arrayFirst(splitString(replaceString(arrayFirst(arrayRemoveNulls(iCollectArray(if(startsWith(lower(entity_tags[]), "application:"), substring(entity_tags[], from: 12))))), "\\\\", ""), "::")))
+          | lookup [
+              load "/lookups/dtsrepoweredapp/app_map"
+              | fields app_name, appId
+            ], sourceField:appIdName, lookupField:app_name, fields:{appIdMapped = appId}
+          | fieldsAdd appId = arrayDistinct(
+              iCollectArray(
+                splitString(
+                  arrayConcat(appIdTagged, if(isNotNull(appIdMapped), array(lower(appIdMapped)), else: array()))[], ","
+                )[0]
+              )
+            )
+          | fieldsRemove appIdTagged, appIdName, appIdMapped
+          | fieldsAdd appId = arrayDistinct(arrayConcat(appId, if(isNotNull(application_ci), array(lower(application_ci)), else: array())))
+          | expand appId
+          __CANON__(appId)
+          | filter isNotNull(appId)
+              | summarize deployTotal = count(), by:{appId}
             ], sourceField:appId, lookupField:appId, fields:{deployTotal}
           | lookup [
               fetch dt.system.events, from:now()-30d
@@ -623,9 +709,9 @@ workflow:
             ], sourceField:appId, lookupField:appId, fields:{burnAlerts}
           | lookup [
               smartscapeNodes "AWS*"
-              | fieldsFlatten \`tags:aws\`, fields:{__CLOUDTAGKEY__}
-              | filter isNotNull(__CLOUDTAGKEY__)
-              | fieldsAdd cloudApp = lower(toString(__CLOUDTAGKEY__))
+              | fieldsFlatten \`tags:aws\`, fields:{__CLOUDTAGFIELD__}
+              | filter isNotNull(__CLOUDTAGFIELD__)
+              | fieldsAdd cloudApp = lower(toString(__CLOUDTAGFIELD__))
           __CANON__(cloudApp)
               | summarize
                   cloudTotal = count(),

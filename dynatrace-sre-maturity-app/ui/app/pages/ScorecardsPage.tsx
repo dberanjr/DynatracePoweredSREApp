@@ -7,9 +7,10 @@ import { NextMovesBand } from "../components/NextMovesBand";
 import { CheckDetailModal } from "../components/CheckDetailModal";
 import { SkeletonKeyframes } from "../components/SkeletonBar";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
+import { useDql } from "../hooks/useDql";
 import { useLiveCheckOverride, LiveCheckOverride } from "../hooks/useLiveCheckOverride";
 import { LevelId, LevelRecord } from "../components/checkStatus";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines } from "../queries/maturityQueries";
+import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines, CLOUD_FIELD, appEntityIdsQuery, parseAppEntityIds, logsLookupForApp, deploymentAppIdLines } from "../queries/maturityQueries";
 
 import { SNAPSHOT_BUCKET, APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG } from "../settings/appSettings";
 interface Props {
@@ -31,6 +32,14 @@ const runbooksLiveOverride: LiveCheckOverride = {
 };
 
 export const ScorecardsPage = ({ appId, timeframe }: Props) => {
+  // The L1 log signal filters the logs by this application's entity IDs (and tag-key attributes), so the IDs are resolved first.
+  const { data: entityIdsData, isLoading: entityIdsLoading } = useDql({
+    query: appId ? appEntityIdsQuery(appId) : "data record(skip = true) | limit 0",
+  });
+  const entityIds = React.useMemo(
+    () => parseAppEntityIds(entityIdsData?.records as Record<string, unknown>[] | undefined),
+    [entityIdsData]
+  );
 
   const l1Query = `// L1 Full Observability - Maturity Scorecard
 data record(${APP_ID_FIELD} = lower("${appId}"))
@@ -62,11 +71,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 | fieldsRename services = serviceCount
 
 // Signal 3: Logs
-| lookup [
-    fetch logs, samplingRatio:1000
-    | filter isNotNull(${APP_ID_FIELD})
-    | summarize logCount = count(), by:{${APP_ID_FIELD}}
-  ], sourceField:${APP_ID_FIELD}, lookupField:${APP_ID_FIELD}, fields:{logCount}
+${logsLookupForApp(appId, entityIds)}
 | fieldsRename logs = logCount
 
 // Signal 4: Kubernetes clusters
@@ -124,17 +129,17 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 // verify against, but a wrong field name just yields 0 rows, not an error.)
 | lookup [
     smartscapeNodes "AWS*"
-    | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
+    | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
     | append [
         smartscapeNodes "AZURE*"
-        | fieldsFlatten \`tags:azure\`, fields:{${APP_ID_CLOUD_TAG}}
+        | fieldsFlatten \`tags:azure\`, fields:{${CLOUD_FIELD}}
       ]
     | append [
         smartscapeNodes "GCP*"
-        | fieldsFlatten \`tags:gcp_labels\`, fields:{${APP_ID_CLOUD_TAG}}
+        | fieldsFlatten \`tags:gcp_labels\`, fields:{${CLOUD_FIELD}}
       ]
-    | filter isNotNull(${APP_ID_CLOUD_TAG})
-    | fieldsAdd ${APP_ID_FIELD} = lower(${APP_ID_CLOUD_TAG})${canonNL()}
+    | filter isNotNull(${CLOUD_FIELD})
+    | fieldsAdd ${APP_ID_FIELD} = lower(${CLOUD_FIELD})${canonNL()}
     | summarize cloudCount = count(), by:{${APP_ID_FIELD}}
   ], sourceField:${APP_ID_FIELD}, lookupField:${APP_ID_FIELD}, fields:{cloudCount}
 | fieldsRename cloudResources = cloudCount
@@ -381,17 +386,17 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 
 // CI/CD + DORA: deployments from any CI/CD platform (last 30 days), per ${APP_ID_LABEL}
 //   covers GitHub Actions CDK deployments AND Harness pipeline deployments
-//   source: CUSTOM_DEPLOYMENT events (application_ci field required)
+//   source: CUSTOM_DEPLOYMENT events, tied to the application by the tags of their entity
 | lookup [
     fetch events, from:now()-30d
     | filter event.type == "CUSTOM_DEPLOYMENT"
-    | filter isNotNull(application_ci)
+    ${deploymentAppIdLines()}
     | fieldsAdd leadMs = if(\`new-deployment\` == "true" and isNotNull(\`avg-release-age\`), toLong(\`avg-release-age\`), else: null)
     | summarize
         deployTotal = count(),
         deploySuccess = countIf(\`workflow-outcome\` == "success"),
         avgLeadMs = avg(leadMs),
-        by:{appId = lower(application_ci)}
+        by:{appId}
   ], sourceField:${APP_ID_FIELD}, lookupField:appId, fields:{deployTotal, deploySuccess, avgLeadMs}
 
 // Runbooks Linked: NOT computed here. The Documents API this check depends on
@@ -502,9 +507,9 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 //   they live in K8s workload YAML, which needs a separate per-mechanism evaluation.
 | lookup [
     smartscapeNodes "AWS*"
-    | fieldsFlatten \`tags:aws\`, fields:{${APP_ID_CLOUD_TAG}}
-    | filter isNotNull(${APP_ID_CLOUD_TAG})
-    ${cloudAppIdLines(APP_ID_CLOUD_TAG)}
+    | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
+    | filter isNotNull(${CLOUD_FIELD})
+    ${cloudAppIdLines(CLOUD_FIELD)}
     | summarize
         cloudTotal = count(),
         asgCount = countIf(type == "AWS_AUTOSCALING_AUTOSCALINGGROUP"),
@@ -517,8 +522,8 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 | lookup [
     fetch events, from:now()-30d
     | filter event.type == "CUSTOM_DEPLOYMENT"
-    | filter isNotNull(application_ci)
-    | summarize deployCount = count(), by:{appId = lower(application_ci)}
+    ${deploymentAppIdLines()}
+    | summarize deployCount = count(), by:{appId}
   ], sourceField:${APP_ID_FIELD}, lookupField:appId, fields:{deployCount}
 
 // Signal 4: Site Reliability Guardian validations (30d)
@@ -710,9 +715,11 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
   // hook calls in the same order on every render — the same pattern the
   // OverallScore.tsx component this replaces already used.
   const results = levelConfigs.map((lc) => {
-    const { data, isLoading, isRefreshing, error } = useDqlWithCache({ query: lc.query });
+    // L1 waits for the entity IDs its log signal needs (its query would be computed with none until they arrive).
+    const waitForIds = lc.level === "L1" && entityIdsLoading;
+    const { data, isLoading, isRefreshing, error } = useDqlWithCache({ query: waitForIds ? "data record(skip = true) | limit 0" : lc.query });
     const { apply } = useLiveCheckOverride(appId, lc.liveOverride);
-    return { ...lc, data, isLoading, isRefreshing, error, apply };
+    return { ...lc, data, isLoading: isLoading || waitForIds, isRefreshing, error, apply };
   });
 
   const levelRecords: LevelRecord[] = results.map((r) => {
