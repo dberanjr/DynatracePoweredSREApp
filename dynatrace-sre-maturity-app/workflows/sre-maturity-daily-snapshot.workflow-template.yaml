@@ -226,6 +226,13 @@ workflow:
           __EXPAND_APPID__
           | filter stringLength(appId) <= __IDMAX__
           | summarize serviceCount = count(), by:{appId}
+          | append [
+              load "/lookups/dtsrepoweredapp/cmdb"
+              | fieldsAdd appId = lower(appId)
+              | fields appId
+              | fieldsAdd serviceCount = 0
+            ]
+          | summarize serviceCount = sum(serviceCount), by:{appId}
           | lookup [
               fetch dt.entity.host
               | limit 100000
@@ -500,6 +507,13 @@ workflow:
           __EXPAND_APPID__
           | filter stringLength(appId) <= __IDMAX__
           | summarize serviceCount = count(), by:{appId}
+          | append [
+              load "/lookups/dtsrepoweredapp/cmdb"
+              | fieldsAdd appId = lower(appId)
+              | fields appId
+              | fieldsAdd serviceCount = 0
+            ]
+          | summarize serviceCount = sum(serviceCount), by:{appId}
           | lookup [
               load "/lookups/dtsrepoweredapp/slo_dashboards"
               | fieldsAdd appId = lower(appId)
@@ -578,6 +592,13 @@ workflow:
           __EXPAND_APPID__
           | filter stringLength(appId) <= __IDMAX__
           | summarize svcCount = count(), by:{appId}
+          | append [
+              load "/lookups/dtsrepoweredapp/cmdb"
+              | fieldsAdd appId = lower(appId)
+              | fields appId
+              | fieldsAdd svcCount = 0
+            ]
+          | summarize svcCount = sum(svcCount), by:{appId}
           | lookup [
               fetch dt.davis.problems, from:now()-7d
               | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)
@@ -689,6 +710,13 @@ workflow:
           __EXPAND_APPID__
           | filter stringLength(appId) <= __IDMAX__
           | summarize svcCount = count(), by:{appId}
+          | append [
+              load "/lookups/dtsrepoweredapp/cmdb"
+              | fieldsAdd appId = lower(appId)
+              | fields appId
+              | fieldsAdd svcCount = 0
+            ]
+          | summarize svcCount = sum(svcCount), by:{appId}
           | lookup [
               fetch dt.davis.problems, from:now()-30d
               | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)

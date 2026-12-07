@@ -435,6 +435,18 @@ ${appIdMapLookup("wfName", "wfMapped")}
 | fieldsAdd ${outField} = if(in(lower("${appId}"), ${nameWordsExpr(WF_TITLE)}), lower("${appId}"), else: lower(wfMapped))
 | fieldsRemove wfWord, wfName, wfMapped`;
 
+// Bulk queries start from the tagged services, so an application with logs or hosts but no tagged service would get no
+// row at all (the lookups below only add columns to existing rows). Give every application of the catalog a row too, with
+// a count of 0: the catalog build already decides which applications are live (tagged node, entities, or an ID in a log
+// attribute), so this adds no scan. Applications that have services but are not in the catalog stay as they were.
+export const catalogRowsAppend = (countField: string): string => `| append [
+    ${LOAD.cmdb}
+    | fieldsAdd ${APP_ID} = lower(${APP_ID})
+    | fields ${APP_ID}
+    | fieldsAdd ${countField} = 0
+  ]
+| summarize ${countField} = sum(${countField}), by:{${APP_ID}}`;
+
 // ── Bulk L1 query: per-app observability signals (matches scorecard L1 logic) ──
 // Checks: hosts, services, logs, smartscape(=services), k8s, cloud, rum/synthetics → 7 max
 // FIXED (2026-08-29): Cloud was entirely missing (no smartscapeNodes lookup at all)
@@ -446,6 +458,7 @@ ${appIdFromEntityTags()}
 ${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize serviceCount = count(), by:{${APP_ID}}
+${catalogRowsAppend("serviceCount")}
 | lookup [
     fetch dt.entity.host
     | limit 100000
@@ -537,6 +550,7 @@ ${appIdFromEntityTags()}
 ${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize serviceCount = count(), by:{${APP_ID}}
+${catalogRowsAppend("serviceCount")}
 | lookup [
     ${LOAD.sloDashboards}
     | fieldsAdd appId = lower(appId)
@@ -592,6 +606,7 @@ ${appIdFromEntityTags()}
 ${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize svcCount = count(), by:{${APP_ID}}
+${catalogRowsAppend("svcCount")}
 | lookup [
     fetch dt.davis.problems, from:now()-7d
     | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)
@@ -652,6 +667,7 @@ ${appIdFromEntityTags()}
 ${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize svcCount = count(), by:{${APP_ID}}
+${catalogRowsAppend("svcCount")}
 | lookup [
     fetch dt.davis.problems, from:now()-30d
     | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)
