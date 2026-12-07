@@ -111,6 +111,12 @@ its IDs is on a Smartscape node and the application has other data. The workflow
 a cloud tag, a Guardian tag or a name maps an alternate ID to the primary one through that table, so an entity tagged with an
 alternate ID counts for the application, and an entity tagged with two of its IDs counts once. If the table has several rows for the
 same primary ID, the first one wins, and an alternate that is another application's primary ID is ignored.
+**Retired and inactive applications.** A source row is left out of the catalog, and out of the scoring, when its status value
+(the column mapped as "Operational status") is `retired`, `inactive`, `decommissioned`, `obsolete`, `disposed` or `false`, or when its name
+carries a marker such as `[RETIRED]` or `(DECOMMISSIONED)`. The workflow lists their IDs (alternates included, unless another active row uses
+the same ID) in `/lookups/dtsrepoweredapp/inactive_apps` (appId, name, status). The leaderboard and the daily snapshot skip those IDs. The rule
+only sees the mapped status column: a lifecycle column that is not mapped (for example "Obsolete" in a separate column) has no effect.
+To list such applications again, empty `INACTIVE_STATUSES` and the name marker in the catalog workflow template and redeploy it.
 **After changing the identifier columns, or upgrading to a version that uses them, run this workflow first**: the app and the
 other workflows read `app_ids`, and the app shows a warning until it exists. With a single identifier column nothing changes.
 

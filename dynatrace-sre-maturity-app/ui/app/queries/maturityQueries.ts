@@ -447,6 +447,16 @@ export const catalogRowsAppend = (countField: string): string => `| append [
   ]
 | summarize ${countField} = sum(${countField}), by:{${APP_ID}}`;
 
+// Applications the source table marks as retired or inactive (written by the catalog workflow) are left off the scoring.
+// Apply right after the per-application rows exist, before the lookups, so they cost nothing.
+export const excludeInactiveApps = (): string => `| lookup [
+    load "/lookups/dtsrepoweredapp/inactive_apps"
+    | fieldsAdd ${APP_ID} = lower(${APP_ID})
+    | summarize inactiveRow = count(), by:{${APP_ID}}
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{inactiveRow}
+| filter isNull(inactiveRow)
+| fieldsRemove inactiveRow`;
+
 // ── Bulk L1 query: per-app observability signals (matches scorecard L1 logic) ──
 // Checks: hosts, services, logs, smartscape(=services), k8s, cloud, rum/synthetics → 7 max
 // FIXED (2026-08-29): Cloud was entirely missing (no smartscapeNodes lookup at all)
@@ -459,6 +469,7 @@ ${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize serviceCount = count(), by:{${APP_ID}}
 ${catalogRowsAppend("serviceCount")}
+${excludeInactiveApps()}
 | lookup [
     fetch dt.entity.host
     | limit 100000
@@ -551,6 +562,7 @@ ${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize serviceCount = count(), by:{${APP_ID}}
 ${catalogRowsAppend("serviceCount")}
+${excludeInactiveApps()}
 | lookup [
     ${LOAD.sloDashboards}
     | fieldsAdd appId = lower(appId)
@@ -607,6 +619,7 @@ ${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize svcCount = count(), by:{${APP_ID}}
 ${catalogRowsAppend("svcCount")}
+${excludeInactiveApps()}
 | lookup [
     fetch dt.davis.problems, from:now()-7d
     | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)
@@ -668,6 +681,7 @@ ${expandAppId()}
 | filter stringLength(${APP_ID}) <= ${ID_MAX}
 | summarize svcCount = count(), by:{${APP_ID}}
 ${catalogRowsAppend("svcCount")}
+${excludeInactiveApps()}
 | lookup [
     fetch dt.davis.problems, from:now()-30d
     | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)

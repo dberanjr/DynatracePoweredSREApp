@@ -91,7 +91,7 @@ function toMap(records, scoreField, idKey) {
 
 export default async function () {
   const cfg = await loadAppConfig();
-  await ensureLookups(['app_map', 'app_ids', 'critical_services', 'cmdb', 'slo', 'slo_dashboards', 'guardians']);
+  await ensureLookups(['app_map', 'app_ids', 'inactive_apps', 'critical_services', 'cmdb', 'slo', 'slo_dashboards', 'guardians']);
   const Q = (key) => applyAppConfig(QUERIES[key], cfg);
 
   // The bucket must exist, otherwise events would land in the default bucket where the app can't find them.
@@ -119,6 +119,20 @@ export default async function () {
   const allAppId = new Set([
     ...l1Map.keys(), ...l2Map.keys(), ...l3Map.keys(), ...l4Map.keys(), ...l5Map.keys(),
   ]);
+
+  // Applications the source table marks as retired or inactive are left off the scoring (list written by the catalog workflow).
+  // The list can be long (every retired row of the source table), so ask only about the IDs about to be written.
+  const inactive = new Set();
+  const candidateIds = [...allAppId];
+  for (let i = 0; i < candidateIds.length; i += 400) {
+    const chunk = candidateIds.slice(i, i + 400).map((a) => JSON.stringify(a)).join(', ');
+    // eslint-disable-next-line no-await-in-loop
+    const rows = await runQuery('load "/lookups/dtsrepoweredapp/inactive_apps" | filter in(lower(appId), array(' + chunk + ')) | fields appId');
+    for (const r of rows) inactive.add(String(r.appId || '').trim().toLowerCase());
+  }
+  let excludedInactive = 0;
+  for (const appId of [...allAppId]) if (inactive.has(appId)) { allAppId.delete(appId); excludedInactive++; }
+  console.log('Applications left out because they are retired or inactive: ' + excludedInactive);
 
   const snapshotDate = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 

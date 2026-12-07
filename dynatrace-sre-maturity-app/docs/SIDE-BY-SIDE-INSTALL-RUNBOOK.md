@@ -161,7 +161,7 @@ Order matters: stop the writers first.
    entry, and apply the rest unchanged (keep a copy of the object first; compare entry counts before and after).
 3. **Bucket (irreversible, deletes every snapshot).** `dtsrepoweredapp_snapshots`. dtctl refuses bucket deletion unless the
    context's safety level is `dangerously-unrestricted`; otherwise delete it in Storage management. Skip this to keep the history.
-4. **Lookups.** Everything under `/lookups/dtsrepoweredapp/`: `config`, `cmdb`, `app_ids`, `app_map`, `entity_severity`,
+4. **Lookups.** Everything under `/lookups/dtsrepoweredapp/`: `config`, `cmdb`, `app_ids`, `inactive_apps`, `app_map`, `entity_severity`,
    `critical_services`, `guardians`, `slo_dashboards`, `slo`, and any `_backup` copies.
 
    ```bash
@@ -184,5 +184,8 @@ Order matters: stop the writers first.
 - **Catalog source.** Use the table the customer's existing app already reads; check it with step 1's query. Note how fresh it is.
 - **The catalog only lists "live" applications** (a Smartscape node seen in the last 24 hours, plus signals, or an ID found in a log attribute), so the snapshot can
   hold applications that are not in the catalog. That is expected.
-- **Applications with no services score L1 = 0** in the bulk queries: every bulk query starts from the services table, so an
-  application that only has hosts or logs gets no L1 row.
+- **Applications with no services** get a row from the bulk queries because they add the catalog's applications to the services they
+  start from; they score low rather than being missing.
+- **Retired or inactive applications are left out** of the catalog and the scoring (`inactive_apps`, written by the catalog build).
+  When upgrading a tenant, run the catalog build **before** the app or the snapshot workflow is deployed, or the leaderboard and
+  snapshot queries fail on the missing `inactive_apps` table.

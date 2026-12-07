@@ -92,7 +92,7 @@ async function loadAliasMap() {
 // ── Lookup tables the queries load ────────────────────────────────────────────────────────────────────────────────────────
 // A query that loads a table which does not exist fails with UNKNOWN_TABULAR_FILE, and an empty table has no columns. ensureLookups
 // is called at the start of a workflow with the tables it loads:
-//   - app_map, app_ids, entity_severity, critical_services: created with one "__none__" placeholder row when missing (the app and the
+//   - app_map, app_ids, inactive_apps, entity_severity, critical_services: created with one "__none__" placeholder row when missing (the app and the
 //     workflows ignore it). A table that exists is never touched.
 //   - any other table (cmdb, slo, slo_dashboards, guardians) is built by another workflow, so a missing one stops the run with a
 //     message that names that workflow.
@@ -103,6 +103,8 @@ const ENSURE_PLACEHOLDERS = {
     lookupField: 'alias_id', header: ['alias_id', 'appId'], pattern: "LD:alias_id '^' LD:appId", row: ['__none__', '__none__'] },
   entity_severity: { displayName: 'Entity severity', description: 'Placeholder: critical services per application. Replace with real rows on the Lookups tab, or run the starter seed workflow.',
     lookupField: 'row_key', header: ['appId', 'entity_name', 'severity', 'business_impact', 'row_key'], pattern: "LD:appId '^' LD:entity_name '^' LD:severity '^' LD:business_impact '^' LD:row_key", row: ['__none__', '__none__', 'low', '__none__', '__none__'] },
+  inactive_apps: { displayName: 'Inactive applications', description: 'Placeholder: applications the source table marks as retired or inactive; they are left out of the scoring. Written by the catalog workflow.',
+    lookupField: 'appId', header: ['appId', 'name', 'status'], pattern: "LD:appId '^' LD:name '^' LD:status", row: ['__none__', '__none__', '__none__'] },
   critical_services: { displayName: 'Critical services', description: 'Placeholder: entity_severity resolved to entity IDs. Filled by the critical_services workflow.',
     lookupField: 'row_id', header: ['row_id', 'appId', 'entity_name', 'severity', 'entity_ids', 'id_count', 'business_impact'], pattern: "INT:row_id '^' LD:appId '^' LD:entity_name '^' LD:severity '^' LD:entity_ids '^' INT:id_count '^' LD:business_impact", row: ['0', '__none__', '__none__', 'low', '__none__', '0', '__none__'] },
 };
