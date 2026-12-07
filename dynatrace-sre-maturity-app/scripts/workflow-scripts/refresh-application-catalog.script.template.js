@@ -15,9 +15,13 @@ __RUNTIME_CONFIG__
 // "Live" = a Smartscape node of any type seen in the last window that carries the application ID as a tag
 // (`<key>:<id>` for any tag key in Settings, also as a Kubernetes label).
 //
-// A row is kept only if its application ID is on a Smartscape node AND has data of at least one other kind in Grail:
+// A row is kept only if its application ID is on a Smartscape node AND has data of at least one other kind in Grail
+// (or, for applications whose logs are not tied to any entity, its ID appears in a log attribute, see "logs" below):
 //   entities  services and hosts tagged with the ID (Dynatrace entity model; also resolved through the application name map)
-//   logs      those tagged services or hosts wrote logs (last 2 hours, a 1-in-100 sample)
+//   logs      those tagged services or hosts wrote logs (last 2 hours, a 1-in-100 sample); also logs that carry the ID as an
+//             attribute named after a tag key or after one of the "additional log attribute names" in Settings (same sample).
+//             Logs found that way count as 1 and make the application live even without a tagged Smartscape node, because
+//             some logs come from sources no OneAgent or Kubernetes entity covers.
 //   metrics   those tagged services reported request counts, or hosts CPU (last 2 hours)
 //   events    events that carry the ID as an attribute named after a tag key (last 24 hours)
 // Alternate IDs: when Settings list more than one identifier column, a source row has one PRIMARY ID (the column chosen as
@@ -160,6 +164,15 @@ export default async function () {
   // entities that wrote logs / reported metrics recently
   const logRows = await safe('logs', () => runDql('fetch logs, from:now()-' + SIGNAL_WINDOW_HOURS + 'h, samplingRatio:' + LOG_SAMPLING + '\n| summarize n = count(), by:{svc = `dt.entity.service`, host = `dt.entity.host`}', 200000));
   const loggedIds = logRows ? idsOf(logRows, ['svc', 'host']) : null;
+  // logs that carry the application ID in an attribute (tag keys + additional log attribute names); no entity needed
+  const attrLogRows = await safe('logAttributes', () => runDql([
+    'fetch logs, from:now()-' + SIGNAL_WINDOW_HOURS + 'h, samplingRatio:' + LOG_SAMPLING,
+    '| filter __LOGATTRHIT__',
+    '| fieldsAdd appId = trim(arrayFirst(splitString(replaceString(replaceString(replaceString(__LOGATTRID__, "[", ""), "]", ""), "\\"", ""), ",")))',
+    '| filter appId != ""' + idCap,
+    '| summarize n = count(), by:{appId}',
+  ].join('\n'), 50000));
+  const attrLogsByApp = new Map((attrLogRows || []).map((r) => [String(r.appId).toLowerCase(), Number(r.n) || 0]));
   const metricRows = await safe('metrics', async () => [
     ...(await runDql('timeseries n = sum(dt.service.request.count), by:{svc = dt.entity.service}, from:now()-' + SIGNAL_WINDOW_HOURS + 'h\n| fields svc', 200000)),
     ...(await runDql('timeseries c = avg(dt.host.cpu.usage), by:{host = dt.entity.host}, from:now()-' + SIGNAL_WINDOW_HOURS + 'h\n| fields host', 200000)),
@@ -175,7 +188,7 @@ export default async function () {
     '| summarize n = count(), by:{appId}',
   ].join('\n'), 50000));
   const eventsByApp = new Map((eventRows || []).map((r) => [String(r.appId).toLowerCase(), Number(r.n) || 0]));
-  const available = { entities: !!entityRows, logs: !!loggedIds && !!entityRows, metrics: !!metricIds && !!entityRows, events: !!eventRows };
+  const available = { entities: !!entityRows, logs: !!loggedIds && !!entityRows, metrics: !!metricIds && !!entityRows, events: !!eventRows, logAttributes: !!attrLogRows };
   if (Object.keys(signalErrors).length) console.log('Data-presence signals left out of the test: ' + JSON.stringify(signalErrors));
   if (!Object.values(available).some(Boolean)) {
     throw new Error('None of the data-presence queries worked (' + JSON.stringify(signalErrors) + '); keeping the existing ' + DST + '.');
@@ -184,10 +197,12 @@ export default async function () {
   const dataFor = (ids) => {
     const entityIds = new Set(ids.flatMap((id) => [...(entitiesByApp.get(id) || [])]));
     const among = (set) => (set ? [...entityIds].filter((e) => set.has(e)).length : 0);
+    const attrLogs = available.logAttributes ? ids.reduce((n, id) => n + (attrLogsByApp.get(id) || 0), 0) : 0;
     return {
       nodes: ids.reduce((n, id) => n + (nodesById.get(id) || 0), 0),
       entities: available.entities ? entityIds.size : 0,
-      logs: available.logs ? among(loggedIds) : 0,
+      logs: (available.logs ? among(loggedIds) : 0) + (attrLogs > 0 ? 1 : 0),
+      attrLogs,
       metrics: available.metrics ? among(metricIds) : 0,
       events: available.events ? ids.reduce((n, id) => n + (eventsByApp.get(id) || 0), 0) : 0,
     };
@@ -226,7 +241,7 @@ export default async function () {
     const alts = ids.slice(1).filter((id) => !primaries.has(id) && !claimed.has(id));
     const mine = [primary, ...alts];
     const data = dataFor(mine);
-    if (!(data.nodes > 0)) { noSmartscape++; return; }
+    if (!(data.nodes > 0 || data.attrLogs > 0)) { noSmartscape++; return; }
     if (!hasOtherData(data)) { noOtherData++; return; }
     mine.forEach((id) => claimed.add(id));
     const cells = OUT_COLUMNS.map((c) => {
@@ -269,7 +284,7 @@ export default async function () {
     parsePattern: [...OUT_COLUMNS, ...ID_META_COLUMNS, ...DATA_COLUMNS].map((c) => (DATA_COLUMNS.includes(c) ? 'INT:' + c : 'LD:' + c)).join(" '^' "),
   }, content, 'cmdb');
 
-  console.log('Catalog written: ' + lines.length + ' catalog rows from ' + source.length + ' source rows (identifier columns: ' + idColumns.join(', ') + '); aliases ' + aliasRows.length + ', rows not on Smartscape ' + noSmartscape + ', with no other data ' + noOtherData + ', duplicates skipped ' + duplicates + ', without any ID ' + noId + '; signals used ' + Object.keys(available).filter((k) => available[k]).join(', '));
+  console.log('Catalog written: ' + lines.length + ' catalog rows from ' + source.length + ' source rows (identifier columns: ' + idColumns.join(', ') + '); aliases ' + aliasRows.length + ', rows with no tagged Smartscape node or log attribute ' + noSmartscape + ', with no other data ' + noOtherData + ', duplicates skipped ' + duplicates + ', without any ID ' + noId + '; signals used ' + Object.keys(available).filter((k) => available[k]).join(', '));
   return {
     sourceRows: source.length,
     activeIdsInTenant: active.length,

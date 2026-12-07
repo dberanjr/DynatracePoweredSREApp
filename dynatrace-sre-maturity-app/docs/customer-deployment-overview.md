@@ -42,7 +42,7 @@ leaves the tenant: the app and its workflows call only Dynatrace platform APIs i
 | Table | Filled by | Purpose |
 |---|---|---|
 | **Your source table** | **[Customer]** (your CMDB export, any columns, any `/lookups/...` path) | Your initial application data; the one table whose path and column names you choose |
-| `cmdb` (application catalog) | Workflow, from your source table | Fixed-column catalog the app reads; only applications with live nodes |
+| `cmdb` (application catalog) | Workflow, from your source table | Fixed-column catalog the app reads; only applications with live nodes, or whose logs carry the ID as an attribute |
 | Application name map | **[Customer]**, or generated from the CMDB | Name to application ID |
 | Entity severity (critical-services seed) | **[Customer]**, by hand | Which services count as critical |
 | `slo`, `slo_dashboards`, `guardians`, `critical_services` | Workflows | Scoring inputs |

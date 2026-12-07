@@ -182,7 +182,7 @@ Order matters: stop the writers first.
 - **Actor drift.** A workflow edited in the UI can change its actor; the failure message is misleading (see step 5).
 - **Events arrive late.** The first count after a snapshot is partial.
 - **Catalog source.** Use the table the customer's existing app already reads; check it with step 1's query. Note how fresh it is.
-- **The catalog only lists "live" applications** (a Smartscape node seen in the last 24 hours, plus signals), so the snapshot can
+- **The catalog only lists "live" applications** (a Smartscape node seen in the last 24 hours, plus signals, or an ID found in a log attribute), so the snapshot can
   hold applications that are not in the catalog. That is expected.
 - **Applications with no services score L1 = 0** in the bulk queries: every bulk query starts from the services table, so an
   application that only has hosts or logs gets no L1 row.

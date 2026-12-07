@@ -89,7 +89,9 @@ The standard workflow **DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb (applica
 ([workflows/refresh-application-catalog.workflow-template.yaml](../workflows/refresh-application-catalog.workflow-template.yaml))
 reads your source table, **maps your columns onto the app's fixed catalog columns**, and writes
 `/lookups/dtsrepoweredapp/cmdb`. It keeps a row **only if its application ID is on a Smartscape node (tagged with the ID
-within the "live within" window) and has data of at least one other kind in Grail**, so retired or never-instrumented
+within the "live within" window) and has data of at least one other kind in Grail**. An ID that appears in a log attribute
+(named after a tag key or one of the "additional log attribute names") also counts as live, for logs that no tagged entity
+wrote. Retired or never-instrumented
 applications never reach the picker or the leaderboard. The other kinds, each written to the catalog as a count column:
 
 | Column | Meaning |
