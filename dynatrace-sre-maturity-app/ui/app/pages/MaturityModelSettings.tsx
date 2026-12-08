@@ -3,7 +3,6 @@ import { functions } from "@dynatrace-sdk/app-utils";
 import { useDemoMode } from "../demo/demoMode";
 import { useMaturityModel } from "../hooks/useMaturityModel";
 import {
-  DEFAULT_MODEL,
   LEVEL_COLORS,
   MAX_LEVELS,
   MODEL_PLACEHOLDER,
@@ -16,7 +15,7 @@ import {
   type MaturitySignal,
   type ModelDraft,
 } from "../queries/maturityQueries";
-import { buttonStyle, cardStyle, inputStyle, muted } from "./settingsStyles";
+import { buttonStyle, cardStyle, muted } from "./settingsStyles";
 
 // Settings > Maturity model: the customer names their maturity levels and decides which signal counts toward which level.
 // What is saved is the maturity_model lookup table (one row per scored signal); see parseModelRows in maturityQueries.ts.
@@ -31,6 +30,37 @@ const signalNote = (s: MaturitySignal): string | null => {
   return null;
 };
 
+
+// One signal as a row of a scorecard: a coloured rail, its number, its name and, underneath, its points and a keyboard-friendly "move to".
+const SignalRow = ({ signal, index, color, weight, levels, currentKey, dragging, onDragStart, onDragEnd, onWeight, onMove }: {
+  signal: MaturitySignal; index: number; color: string; weight: number; levels: DraftLevel[]; currentKey: string; dragging: boolean;
+  onDragStart: (e: React.DragEvent) => void; onDragEnd: () => void; onWeight: (w: number) => void; onMove: (levelKey: string) => void;
+}) => {
+  const note = signalNote(signal);
+  return (
+    <div draggable onDragStart={onDragStart} onDragEnd={onDragEnd} title={`${note ? note + " " : ""}Built-in level: ${signal.defaultLevel}. Drag to another level to change it.`} style={{ display: "flex", cursor: "grab", opacity: dragging ? 0.4 : 1, borderBottom: "1px solid var(--line-soft, rgba(128,128,128,0.12))", background: "var(--card, transparent)" }}>
+      <div style={{ width: 4, flexShrink: 0, background: color }} />
+      <div style={{ flex: 1, minWidth: 0, padding: "7px 10px" }}>
+        <div style={{ display: "flex", gap: 6, alignItems: "baseline" }}>
+          {index > 0 && <span style={{ fontSize: 12, fontWeight: 900, color, fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>{index}.</span>}
+          <span style={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.3 }}>{signal.name}</span>
+        </div>
+        <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 4 }}>
+          <select aria-label={`Points of ${signal.name}`} value={weight} onChange={(e) => onWeight(Number(e.target.value))} style={{ fontSize: 10.5, padding: "1px 2px", borderRadius: 4, border: "1px solid rgba(128,128,128,0.35)", background: "transparent", color: "inherit" }}>
+            {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n} {n === 1 ? "pt" : "pts"}</option>)}
+          </select>
+          <select aria-label={`Move ${signal.name} to`} value="" onChange={(e) => { if (e.target.value !== "") onMove(e.target.value === "none" ? "" : e.target.value); }} style={{ fontSize: 10.5, padding: "1px 2px", borderRadius: 4, border: "1px solid rgba(128,128,128,0.35)", background: "transparent", color: "inherit" }}>
+            <option value="">Move to…</option>
+            {levels.filter((l) => l.key !== currentKey).map((l) => <option key={l.key} value={l.key}>{l.name.trim() || "(unnamed level)"}</option>)}
+            {currentKey !== "" && <option value="none">Not scored</option>}
+          </select>
+          {note && <span style={{ fontSize: 10, color: muted, fontStyle: "italic", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{signal.pass.kind === "client" ? "added by the app" : signal.pass.kind === "fixed" && signal.pass.value === 0 ? "no data yet, always 0" : "always 1"}</span>}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const Editor = ({ current }: { current: ReturnType<typeof useMaturityModel> }) => {
   const initial = useMemo(() => draftFromModel(current.model), [current.model]);
   const [draft, setDraft] = useState<Draft>(initial);
@@ -39,12 +69,14 @@ const Editor = ({ current }: { current: ReturnType<typeof useMaturityModel> }) =
   const [saveError, setSaveError] = useState<string | null>(null);
   const [noPermission, setNoPermission] = useState(false);
   const demo = useDemoMode();
+  // Drag and drop: the signal being dragged, and the card it is over ("" is the Not scored tray).
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overKey, setOverKey] = useState<string | null>(null);
 
   const errors = draftErrors(draft);
   const rows = draftToRows(draft);
   const dirty = JSON.stringify(rows) !== JSON.stringify(defaultModelRows(current.model));
   const saveDisabled = errors.length > 0 || !dirty || saving || noPermission;
-  const defaultLevelName = (id: string) => DEFAULT_MODEL.levels.find((l) => l.id === id)?.name ?? id;
 
   const patchLevel = (i: number, patch: Partial<DraftLevel>) =>
     setDraft((d) => ({ ...d, levels: d.levels.map((l, j) => (j === i ? { ...l, ...patch } : l)) }));
@@ -62,6 +94,19 @@ const Editor = ({ current }: { current: ReturnType<typeof useMaturityModel> }) =
       const assign = Object.fromEntries(Object.entries(d.assign).map(([s, k]) => [s, k === key ? "" : k]));
       return { ...d, levels: d.levels.filter((_, j) => j !== i), assign };
     });
+  const moveSignal = (signalId: string, levelKey: string) => setDraft((d) => ({ ...d, assign: { ...d.assign, [signalId]: levelKey } }));
+  const dropOn = (levelKey: string) => (e: React.DragEvent) => {
+    e.preventDefault();
+    const id = e.dataTransfer.getData("text/plain") || dragId;
+    if (id && SIGNALS.some((x) => x.id === id)) moveSignal(id, levelKey);
+    setDragId(null);
+    setOverKey(null);
+  };
+  const dropTarget = (levelKey: string) => ({
+    onDragOver: (e: React.DragEvent) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (overKey !== levelKey) setOverKey(levelKey); },
+    onDragLeave: (e: React.DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverKey(null); },
+    onDrop: dropOn(levelKey),
+  });
   const addLevel = () => {
     setDraft((d) => ({ ...d, levels: [...d.levels, { key: `new${counter}`, name: "", color: LEVEL_COLORS[d.levels.length % LEVEL_COLORS.length] }] }));
     setCounter((c) => c + 1);
@@ -95,10 +140,10 @@ const Editor = ({ current }: { current: ReturnType<typeof useMaturityModel> }) =
     const mine = SIGNALS.filter((s) => draft.assign[s.id] === lv.key);
     return { count: mine.length, max: mine.reduce((sum, s) => sum + (draft.weight[s.id] ?? 1), 0) };
   });
-  const scored = Object.values(draft.assign).filter(Boolean).length;
+  const unscoredSignals = SIGNALS.filter((s) => !draft.assign[s.id]);
 
   return (
-    <div style={{ maxWidth: 920, padding: 24 }}>
+    <div style={{ maxWidth: 1400, padding: 24 }}>
       <h2 style={{ margin: "0 0 4px" }}>Maturity model</h2>
       <p style={{ marginTop: 0, color: muted }}>
         Name your own maturity levels and decide which signals count toward each one. A signal can be in one level, or left out of the score. Saved to{" "}
@@ -124,51 +169,72 @@ const Editor = ({ current }: { current: ReturnType<typeof useMaturityModel> }) =
         In use: <strong>{current.custom ? `your model (${current.model.levels.length} levels, ${current.model.assignments.length} signals)` : "the built-in model (5 levels, 30 signals)"}</strong>.
       </p>
 
-      <h3 style={{ margin: "20px 0 8px" }}>Levels</h3>
-      <div style={cardStyle}>
-        {draft.levels.map((lv, i) => (
-          <div key={lv.key} style={{ display: "grid", gridTemplateColumns: "28px 44px 1fr 150px auto", gap: 8, alignItems: "center", marginBottom: 8 }}>
-            <span style={{ fontWeight: 800, color: muted }}>{i + 1}</span>
-            <input type="color" aria-label={`Colour of level ${i + 1}`} value={/^#[0-9a-fA-F]{6}$/.test(lv.color) ? lv.color : "#888888"} onChange={(e) => patchLevel(i, { color: e.target.value })} style={{ width: 40, height: 30, padding: 0, border: "none", background: "transparent" }} />
-            <input aria-label={`Name of level ${i + 1}`} style={{ ...inputStyle, fontFamily: "inherit" }} value={lv.name} placeholder="Level name" onChange={(e) => patchLevel(i, { name: e.target.value })} maxLength={60} />
-            <span style={{ fontSize: 12, color: muted }}>{levelStats[i].count} signals · max {levelStats[i].max} points</span>
-            <span style={{ display: "flex", gap: 4 }}>
-              <button type="button" aria-label={`Move level ${i + 1} up`} disabled={i === 0} onClick={() => moveLevel(i, -1)} style={buttonStyle(false, i === 0)}>↑</button>
-              <button type="button" aria-label={`Move level ${i + 1} down`} disabled={i === draft.levels.length - 1} onClick={() => moveLevel(i, 1)} style={buttonStyle(false, i === draft.levels.length - 1)}>↓</button>
-              <button type="button" aria-label={`Remove level ${i + 1}`} disabled={draft.levels.length === 1} onClick={() => removeLevel(i)} style={buttonStyle(false, draft.levels.length === 1)}>Remove</button>
-            </span>
-          </div>
-        ))}
-        <button type="button" onClick={addLevel} disabled={draft.levels.length >= MAX_LEVELS} style={buttonStyle(false, draft.levels.length >= MAX_LEVELS)}>Add level</button>
-        <span style={{ fontSize: 12, marginLeft: 10, color: muted }}>Up to {MAX_LEVELS} levels. Each level is one query when the leaderboard loads.</span>
-      </div>
-
-      <h3 style={{ margin: "20px 0 8px" }}>Signals</h3>
-      <div style={cardStyle}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 150px 190px 80px", gap: 8, fontSize: 11, fontWeight: 700, color: muted, paddingBottom: 6, borderBottom: "1px solid var(--sre-border, rgba(128,128,128,0.25))" }}>
-          <span>SIGNAL</span><span>BUILT-IN LEVEL</span><span>YOUR LEVEL</span><span>POINTS</span>
-        </div>
-        {SIGNALS.map((s) => {
-          const note = signalNote(s);
-          const level = draft.assign[s.id];
+      <p style={{ color: muted, margin: "16px 0 8px", fontSize: 13 }}>
+        This is how your scorecards will be laid out. <strong>Drag a signal onto the level it belongs to</strong>, or onto Not scored to leave it out of the score.
+        Rename, recolour and reorder the levels in their headers.
+      </p>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "stretch" }}>
+        {draft.levels.map((lv, i) => {
+          const mine = SIGNALS.filter((s) => draft.assign[s.id] === lv.key);
+          const over = overKey === lv.key && dragId !== null;
           return (
-            <div key={s.id} style={{ display: "grid", gridTemplateColumns: "1fr 150px 190px 80px", gap: 8, alignItems: "center", padding: "7px 0", borderBottom: "1px solid var(--sre-border, rgba(128,128,128,0.12))" }}>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{s.name}</div>
-                {note && <div style={{ fontSize: 11, color: muted }}>{note}</div>}
+            <div key={lv.key} {...dropTarget(lv.key)} style={{ flex: "1 1 250px", minWidth: 250, maxWidth: 360, display: "flex", flexDirection: "column", borderRadius: 12, overflow: "hidden", background: "var(--card, #fff)", border: over ? `2px solid ${lv.color}` : "1px solid var(--line, rgba(128,128,128,0.3))", boxShadow: over ? `0 0 0 3px ${lv.color}33` : "none", transition: "box-shadow 0.12s" }}>
+              <div style={{ height: 3, background: lv.color, flexShrink: 0 }} />
+              <div style={{ padding: "11px 12px 8px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ fontSize: 17, fontWeight: 900, color: lv.color, fontVariantNumeric: "tabular-nums" }}>L{i + 1}</span>
+                  <input aria-label={`Name of level ${i + 1}`} value={lv.name} placeholder="Level name" maxLength={60} onChange={(e) => patchLevel(i, { name: e.target.value })} style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600, padding: "3px 6px", borderRadius: 5, border: "1px solid transparent", background: "transparent", color: "inherit", fontFamily: "inherit" }} onFocus={(e) => { e.currentTarget.style.border = "1px solid rgba(128,128,128,0.5)"; }} onBlur={(e) => { e.currentTarget.style.border = "1px solid transparent"; }} />
+                  <input type="color" aria-label={`Colour of level ${i + 1}`} value={/^#[0-9a-fA-F]{6}$/.test(lv.color) ? lv.color : "#888888"} onChange={(e) => patchLevel(i, { color: e.target.value })} style={{ width: 24, height: 24, padding: 0, border: "none", background: "transparent", cursor: "pointer" }} />
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
+                  <div style={{ flex: 1, height: 5, borderRadius: 3, background: "var(--panel, #F7F8FA)", overflow: "hidden" }}>
+                    <div style={{ height: "100%", width: mine.length ? "100%" : "0%", background: lv.color, opacity: 0.35 }} />
+                  </div>
+                  <span style={{ fontSize: 12, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{levelStats[i].max} pts</span>
+                  <span style={{ fontSize: 11, color: muted }}>{levelStats[i].count} signals</span>
+                </div>
+                <div style={{ display: "flex", gap: 4, marginTop: 6 }}>
+                  <button type="button" aria-label={`Move level ${i + 1} left`} disabled={i === 0} onClick={() => moveLevel(i, -1)} style={{ ...buttonStyle(false, i === 0), padding: "2px 8px", fontSize: 11 }}>◀</button>
+                  <button type="button" aria-label={`Move level ${i + 1} right`} disabled={i === draft.levels.length - 1} onClick={() => moveLevel(i, 1)} style={{ ...buttonStyle(false, i === draft.levels.length - 1), padding: "2px 8px", fontSize: 11 }}>▶</button>
+                  <button type="button" aria-label={`Remove level ${i + 1}`} disabled={draft.levels.length === 1} onClick={() => removeLevel(i)} style={{ ...buttonStyle(false, draft.levels.length === 1), padding: "2px 8px", fontSize: 11, marginLeft: "auto" }}>Remove</button>
+                </div>
               </div>
-              <span style={{ fontSize: 12, color: muted }}>{s.defaultLevel} · {defaultLevelName(s.defaultLevel)}</span>
-              <select aria-label={`Level of ${s.name}`} value={level} onChange={(e) => setDraft((d) => ({ ...d, assign: { ...d.assign, [s.id]: e.target.value } }))} style={{ ...inputStyle, fontFamily: "inherit" }}>
-                <option value="">Not scored</option>
-                {draft.levels.map((lv, i) => <option key={lv.key} value={lv.key}>{i + 1}. {lv.name.trim() || "(unnamed)"}</option>)}
-              </select>
-              <select aria-label={`Points of ${s.name}`} value={draft.weight[s.id] ?? 1} disabled={!level} onChange={(e) => setDraft((d) => ({ ...d, weight: { ...d.weight, [s.id]: Number(e.target.value) } }))} style={{ ...inputStyle, fontFamily: "inherit" }}>
-                {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
-              </select>
+              <div style={{ flex: 1, minHeight: 56, borderTop: "1px solid var(--line-soft, rgba(128,128,128,0.15))" }}>
+                {mine.length === 0 && <div style={{ padding: 16, fontSize: 12, color: muted, textAlign: "center" }}>Drop signals here</div>}
+                {mine.map((sg, n) => (
+                  <SignalRow key={sg.id} signal={sg} index={n + 1} color={lv.color} weight={draft.weight[sg.id] ?? 1} levels={draft.levels} currentKey={lv.key}
+                    dragging={dragId === sg.id}
+                    onDragStart={(e) => { e.dataTransfer.setData("text/plain", sg.id); e.dataTransfer.effectAllowed = "move"; setDragId(sg.id); }}
+                    onDragEnd={() => { setDragId(null); setOverKey(null); }}
+                    onWeight={(w) => setDraft((d) => ({ ...d, weight: { ...d.weight, [sg.id]: w } }))}
+                    onMove={(key) => moveSignal(sg.id, key)} />
+                ))}
+              </div>
             </div>
           );
         })}
-        <div style={{ fontSize: 12, color: muted, marginTop: 8 }}>{scored} of {SIGNALS.length} signals scored.</div>
+        {draft.levels.length < MAX_LEVELS && (
+          <button type="button" onClick={addLevel} style={{ flex: "0 0 120px", minHeight: 120, borderRadius: 12, border: "2px dashed rgba(128,128,128,0.4)", background: "transparent", color: muted, cursor: "pointer", fontSize: 13, fontWeight: 600 }}>
+            + Add level<div style={{ fontSize: 10, fontWeight: 400, marginTop: 4 }}>up to {MAX_LEVELS}</div>
+          </button>
+        )}
+      </div>
+
+      <div {...dropTarget("")} style={{ marginTop: 16, borderRadius: 12, padding: 12, border: overKey === "" && dragId !== null ? "2px dashed #1414D3" : "2px dashed rgba(128,128,128,0.35)", background: overKey === "" && dragId !== null ? "rgba(20,20,211,0.05)" : "transparent" }}>
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>Not scored ({unscoredSignals.length})</div>
+        <div style={{ fontSize: 11, color: muted, marginBottom: 8 }}>Signals here are not part of any level and do not count toward the score.</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: 8 }}>
+          {unscoredSignals.length === 0 && <span style={{ fontSize: 12, color: muted }}>Every signal is scored. Drag one here to leave it out.</span>}
+          {unscoredSignals.map((sg) => (
+            <div key={sg.id} style={{ border: "1px solid var(--line, rgba(128,128,128,0.3))", borderRadius: 8, overflow: "hidden", background: "var(--card, #fff)" }}>
+              <SignalRow signal={sg} index={0} color="#8A8F99" weight={draft.weight[sg.id] ?? 1} levels={draft.levels} currentKey="" dragging={dragId === sg.id}
+                onDragStart={(e) => { e.dataTransfer.setData("text/plain", sg.id); e.dataTransfer.effectAllowed = "move"; setDragId(sg.id); }}
+                onDragEnd={() => { setDragId(null); setOverKey(null); }}
+                onWeight={(w) => setDraft((d) => ({ ...d, weight: { ...d.weight, [sg.id]: w } }))}
+                onMove={(key) => moveSignal(sg.id, key)} />
+            </div>
+          ))}
+        </div>
       </div>
 
       {errors.length > 0 && dirty && (
