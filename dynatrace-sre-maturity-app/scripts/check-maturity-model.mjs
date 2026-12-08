@@ -151,6 +151,17 @@ mustReject("bad weight", (r) => { r[0].weight = "9"; }, "weight");
 mustReject("bad colour", (r) => { r[0].level_color = "blue"; }, "level_color");
 mustReject("two names for a level", (r) => { r[0].level_name = "Other"; }, "more than one name");
 mustReject("too many levels", (r) => r.map((x, i) => ({ ...x, level_order: String(i + 1), level_name: `Level ${i + 1}` })), "the most is");
+// The placeholder row workflows create counts as no rows; the lookup is registered and read from the fixed folder.
+{
+  const ph = now.parseModelRows([{ signal_id: "__none__", level_order: "0", level_name: "__none__", level_color: "__none__", weight: "__none__" }]);
+  if (ph.model !== model || ph.custom || ph.errors.length) fail("a placeholder-only table must give the built-in model without errors");
+  if (now.MATURITY_MODEL_PATH !== "/lookups/dtsrepoweredapp/maturity_model") fail(`maturity_model path is ${now.MATURITY_MODEL_PATH}`);
+  if (!now.MATURITY_MODEL_QUERY.startsWith('load "/lookups/dtsrepoweredapp/maturity_model"')) fail("MATURITY_MODEL_QUERY must load the maturity_model table");
+  const def = core.LOOKUP_DEFS.maturityModel;
+  const cols = Object.values(def.fields).map((f) => f.canonical).join();
+  if (cols !== "signal_id,level_order,level_name,level_color,weight") fail(`maturityModel lookup columns are ${cols}`);
+  if (def.defaultPath !== now.MATURITY_MODEL_PATH) fail("maturityModel lookup path differs from MATURITY_MODEL_PATH");
+}
 // A real custom table: three levels, with a gap in the order, a weight and a missing colour.
 const custom = now.parseModelRows([
   { signal_id: "oneagent_deployed", level_order: "10", level_name: "Foundation", level_color: "", weight: "" },

@@ -114,6 +114,20 @@ export const LOOKUP_DEFS = {
       appId: { canonical: "appId", default: "appId", label: "Application ID", hint: "Joins to the application identifier" },
     },
   },
+  maturityModel: {
+    label: "Maturity model",
+    description:
+      "Which signals count toward which maturity level, and what the levels are called: one row per scored signal (signal_id, level_order, level_name, level_color, weight). Edited on the Maturity model tab of Settings. With no rows the built-in five levels apply.",
+    defaultPath: `${LOOKUP_FOLDER}/maturity_model`,
+    fixedColumns: true,
+    fields: {
+      signalId: { canonical: "signal_id", default: "signal_id", label: "Signal", hint: "One of the app's built-in signals, e.g. slos_created" },
+      levelOrder: { canonical: "level_order", default: "level_order", label: "Level order", hint: "Position of the level: 1, 2, 3, ..." },
+      levelName: { canonical: "level_name", default: "level_name", label: "Level name", hint: "What the customer calls the level" },
+      levelColor: { canonical: "level_color", default: "level_color", label: "Level colour", hint: "Optional, like #1A2B3C", optional: true },
+      weight: { canonical: "weight", default: "weight", label: "Weight", hint: "Optional, points the signal adds (default 1)", optional: true },
+    },
+  },
 } as const satisfies Record<string, LookupTableDef>;
 
 export type LookupKey = keyof typeof LOOKUP_DEFS;

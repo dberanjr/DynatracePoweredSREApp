@@ -582,8 +582,15 @@ export const defaultModelRows = (model: MaturityModel = DEFAULT_MODEL): Record<s
   return rows;
 };
 
+// The table the model is read from, and the query that reads it. A table that does not exist yet is not an error: the
+// built-in model applies. Workflows create a one-row placeholder (signal_id "__none__"), which counts as no rows.
+export const MODEL_PLACEHOLDER = "__none__";
+export const MATURITY_MODEL_PATH = LOOKUP_PATHS["maturityModel"];
+export const MATURITY_MODEL_QUERY = `${LOAD.maturityModel}
+| limit 200`;
+
 export const parseModelRows = (rows: ModelRow[] | null | undefined, base: MaturityModel = DEFAULT_MODEL): ModelParse => {
-  const given = (rows ?? []).filter((r) => clean(r.signal_id) !== "");
+  const given = (rows ?? []).filter((r) => clean(r.signal_id) !== "" && clean(r.signal_id) !== MODEL_PLACEHOLDER);
   if (given.length === 0) return { model: base, errors: [], custom: false };
   const errors: string[] = [];
   const known = new Set(SIGNALS.map((s) => s.id));
