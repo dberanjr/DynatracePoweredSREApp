@@ -5,6 +5,7 @@ import { getAppName } from "@dynatrace-sdk/app-environment";
 const navItems = [
   { to: "/", label: "Home" },
   { to: "/scorecards", label: "Scorecards" },
+  { to: "/portfolio", label: "Portfolio" },
   { to: "/upstream-downstream", label: "Dependencies" },
   { to: "/definitions", label: "Definitions" },
   { to: "/coverage", label: "Coverage" },

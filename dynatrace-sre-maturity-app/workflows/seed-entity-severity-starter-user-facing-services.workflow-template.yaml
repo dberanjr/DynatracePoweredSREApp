@@ -66,6 +66,7 @@ workflow:
             const keyOk = /^[A-Za-z_][A-Za-z0-9_./-]*$/;
             const tagKeys = Array.from(new Set((text('tagKeys') || text('appIdKey')).split(',').map((k) => k.trim()).filter(Boolean)));
             if (!tagKeys.length || !tagKeys.every((k) => keyOk.test(k))) throw new Error(APP_CONFIG_PATH + ' has no valid tagKeys (found "' + text('tagKeys') + '"). Fix them in the app under Settings.');
+            const logAttrNames = Array.from(new Set(text('logAttrNames').split(',').map((k) => k.trim()).filter((k) => keyOk.test(k))));
             const cloudTagKey = text('cloudTagKey') || tagKeys[0];
             if (!keyOk.test(cloudTagKey)) throw new Error(APP_CONFIG_PATH + ' has an invalid cloudTagKey "' + cloudTagKey + '".');
             const idMaxLength = Number(raw.idMaxLength);
@@ -73,7 +74,7 @@ workflow:
             let idColumns = [];
             try { idColumns = JSON.parse(text('sourceIdColumns') || '[]'); } catch (e) { idColumns = []; }
             const hasAltIds = Array.isArray(idColumns) && idColumns.some((c) => String(c).trim());
-            return { tagKeys, appIdKey: tagKeys[0], cloudTagKey, idMaxLength, hasAltIds, raw, text };
+            return { tagKeys, logAttrNames, appIdKey: tagKeys[0], cloudTagKey, idMaxLength, hasAltIds, raw, text };
           }
 
           function applyAppConfig(text, c) {
@@ -81,12 +82,16 @@ workflow:
               const one = (k) => 'matchesPhrase(' + arr + ', "*' + k + '*")';
               return c.tagKeys.length === 1 ? one(c.tagKeys[0]) : '(' + c.tagKeys.map(one).join(' or ') + ')';
             };
+            const logAttrs = Array.from(new Set([...c.tagKeys, ...c.logAttrNames]));
             const canon = (field) => CANON_LINES.split('__F__').join(field);
             return text
               .replace(/__TAGHIT__\(([^()]*)\)/g, (m, arr) => hit(arr))
               .replace(/__CANON__\((\w+)\)/g, (m, field) => (c.hasAltIds ? canon(field) : ''))
               .split('__EXPAND_APPID__').join(c.hasAltIds ? '| expand appId\n' + canon('appId') + '\n| dedup id, appId' : '| expand appId')
+              .split('__LOGATTRHIT__').join(logAttrs.map((k) => 'isNotNull(`' + k + '`)').join(' or '))
+              .split('__LOGATTRID__').join('lower(coalesce(' + logAttrs.map((k) => 'toString(`' + k + '`)').join(', ') + '))')
               .split('__APPIDKEY__').join(c.appIdKey)
+              .split('__CLOUDTAGFIELD__').join(/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.cloudTagKey) ? c.cloudTagKey : '`' + c.cloudTagKey + '`')
               .split('__CLOUDTAGKEY__').join(c.cloudTagKey)
               .split('__IDMAX__').join(String(c.idMaxLength));
           }
@@ -120,7 +125,7 @@ workflow:
           // ── Lookup tables the queries load ────────────────────────────────────────────────────────────────────────────────────────
           // A query that loads a table which does not exist fails with UNKNOWN_TABULAR_FILE, and an empty table has no columns. ensureLookups
           // is called at the start of a workflow with the tables it loads:
-          //   - app_map, app_ids, entity_severity, critical_services: created with one "__none__" placeholder row when missing (the app and the
+          //   - app_map, app_ids, inactive_apps, entity_severity, critical_services: created with one "__none__" placeholder row when missing (the app and the
           //     workflows ignore it). A table that exists is never touched.
           //   - any other table (cmdb, slo, slo_dashboards, guardians) is built by another workflow, so a missing one stops the run with a
           //     message that names that workflow.
@@ -131,6 +136,8 @@ workflow:
               lookupField: 'alias_id', header: ['alias_id', 'appId'], pattern: "LD:alias_id '^' LD:appId", row: ['__none__', '__none__'] },
             entity_severity: { displayName: 'Entity severity', description: 'Placeholder: critical services per application. Replace with real rows on the Lookups tab, or run the starter seed workflow.',
               lookupField: 'row_key', header: ['appId', 'entity_name', 'severity', 'business_impact', 'row_key'], pattern: "LD:appId '^' LD:entity_name '^' LD:severity '^' LD:business_impact '^' LD:row_key", row: ['__none__', '__none__', 'low', '__none__', '__none__'] },
+            inactive_apps: { displayName: 'Inactive applications', description: 'Placeholder: applications the source table marks as retired or inactive; they are left out of the scoring. Written by the catalog workflow.',
+              lookupField: 'appId', header: ['appId', 'name', 'status'], pattern: "LD:appId '^' LD:name '^' LD:status", row: ['__none__', '__none__', '__none__'] },
             critical_services: { displayName: 'Critical services', description: 'Placeholder: entity_severity resolved to entity IDs. Filled by the critical_services workflow.',
               lookupField: 'row_id', header: ['row_id', 'appId', 'entity_name', 'severity', 'entity_ids', 'id_count', 'business_impact'], pattern: "INT:row_id '^' LD:appId '^' LD:entity_name '^' LD:severity '^' LD:entity_ids '^' INT:id_count '^' LD:business_impact", row: ['0', '__none__', '__none__', 'low', '__none__', '0', '__none__'] },
           };
@@ -182,7 +189,7 @@ workflow:
           // `npm run generate:workflows`; the template for this script is scripts/workflow-scripts/seed-entity-severity.script.template.js.
           //
           // Builds a STARTER list of critical services, for a customer that has not supplied one yet: for each top-tier application
-          // (cmdb business_criticality == "Yes"), its services that are
+          // (a cmdb tier that Settings -> Tier values marks as critical; "yes" if none is set), its services that are
           //   - called by a real-user application (web, mobile or custom)  -> severity "high"
           //   - web entry points that no other service calls               -> severity "medium"
           // and writes them to /lookups/dtsrepoweredapp/entity_severity, which the "critical_services" workflow resolves to entity IDs.
@@ -247,7 +254,16 @@ workflow:
 
           const LOAD_CMDB = `load "/lookups/dtsrepoweredapp/cmdb"`;
 
-          const SEED_QUERY = [
+          // Tier values (lower case) that Settings marks as critical. The tier column of the cmdb holds the customer's own values
+          // ("Yes", "1 - most critical", ...), so they cannot be hard-coded. Falls back to "yes" when none is configured.
+          function criticalTierValues() {
+            let tiers = [];
+            try { tiers = (JSON.parse(CFG.text('catalogDisplay') || '{}').tiers) || []; } catch (e) { tiers = []; }
+            const vals = tiers.filter((t) => t && t.critical && typeof t.value === 'string' && t.value.trim()).map((t) => t.value.trim().toLowerCase());
+            return vals.length ? vals : ['yes'];
+          }
+
+          const buildSeedQuery = () => [
             'fetch dt.entity.service, from:' + WINDOW,
             '| fieldsAdd byApp = coalesce(called_by[dt.entity.application], called_by[dt.entity.mobile_application], called_by[dt.entity.custom_application])',
             '| fieldsAdd calledByService = called_by[dt.entity.service]',
@@ -257,7 +273,7 @@ workflow:
             '| filter stringLength(appId) <= __IDMAX__',
             '| lookup [',
             '    ' + LOAD_CMDB,
-            '    | filter business_criticality == "Yes"',
+            '    | filter in(lower(business_criticality), array(' + criticalTierValues().map((v) => JSON.stringify(v)).join(', ') + '))',
             '    | fields appId, name',
             '  ], sourceField:appId, lookupField:appId, fields:{appName = name}',
             '| filter isNotNull(appName)',
@@ -292,7 +308,7 @@ workflow:
             }
 
             // 2. derive the starter list
-            const recs = await runDql(SEED_QUERY, 20000);
+            const recs = await runDql(buildSeedQuery(), 20000);
             const perApp = new Map();
             for (const r of recs) {
               const appId = clean(r.appId).toLowerCase();
@@ -314,7 +330,7 @@ workflow:
               }
             }
             if (!lines.length) {
-              throw new Error('No user-facing services found for any top-tier application (cmdb business_criticality == "Yes"). Nothing written. Check that the cmdb table has top-tier rows and that services carry the application ID tag.');
+              throw new Error('No user-facing services found for any top-tier application (a tier marked critical in Settings: ' + criticalTierValues().join(', ') + '). Nothing written. Check that the cmdb table has rows with those tier values and that services carry the application ID tag.');
             }
 
             // 3. publish: row_key is the lookup field because Grail keeps one row per lookup value (see the runbook)

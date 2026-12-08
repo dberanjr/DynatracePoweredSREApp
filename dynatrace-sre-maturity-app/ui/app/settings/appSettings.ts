@@ -66,6 +66,8 @@ const loaded = loadSettings();
 export const APP_ID_FIELD: string = DEFAULT_APP_ID_FIELD;
 /** Entity tag keys that carry the application ID (any one identifies the application). */
 export const APP_ID_TAG_KEYS: string[] = loaded.tagKeys;
+/** Extra log attribute names that hold the application ID (empty = off). */
+export const LOG_ATTR_NAMES: string[] = loaded.logAttrNames;
 /** The primary tag key, for wording ("tag it <key>:<code>"). */
 export const APP_ID_TAG_KEY: string = loaded.tagKeys[0];
 /** Display label for the identifier. */
@@ -83,7 +85,7 @@ export const LOOKUP_SETTINGS: LookupSettings = defaultLookupSettings();
 
 export { defaultLookupSettings, defaultCatalogSettings, defaultSourceSettings };
 /** Resolved config for the query layer. */
-export const SRE_CONFIG: SreConfig = resolveConfig(loaded.tagKeys, LOOKUP_SETTINGS, loaded.catalog, loaded.cloudTagKey, loaded.idMaxLength, false, loaded.source.idColumns.length > 0);
+export const SRE_CONFIG: SreConfig = resolveConfig(loaded.tagKeys, LOOKUP_SETTINGS, loaded.catalog, loaded.cloudTagKey, loaded.idMaxLength, false, loaded.source.idColumns.length > 0, loaded.logAttrNames);
 /** Cloud resource / guardian tag key (e.g. ApplicationCI), case-sensitive. */
 export const APP_ID_CLOUD_TAG: string = SRE_CONFIG.cloudTagKey;
 /** True when the SLO lookup has an Application ID column (the workflow always writes one). */

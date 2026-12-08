@@ -6,6 +6,9 @@ This runbook is the ordered checklist for standing the app up for a new customer
 in [HOW-TO-USE.md](HOW-TO-USE.md) (what each level checks, the Lookups tab, day-to-day use) or the
 [README](../README.md) (architecture, Settings reference). Follow those links when a step says "see".
 
+**If the tenant already runs an older copy of the app,** do not follow this runbook as written: use
+[SIDE-BY-SIDE-INSTALL-RUNBOOK.md](SIDE-BY-SIDE-INSTALL-RUNBOOK.md) so nothing that exists is changed.
+
 **To brief a customer before you start,** copy [customer-deployment-overview.md](customer-deployment-overview.md): it
 lists what will be added to their tenant, the service-user policy and what you need from them.
 
@@ -86,7 +89,9 @@ The standard workflow **DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb (applica
 ([workflows/refresh-application-catalog.workflow-template.yaml](../workflows/refresh-application-catalog.workflow-template.yaml))
 reads your source table, **maps your columns onto the app's fixed catalog columns**, and writes
 `/lookups/dtsrepoweredapp/cmdb`. It keeps a row **only if its application ID is on a Smartscape node (tagged with the ID
-within the "live within" window) and has data of at least one other kind in Grail**, so retired or never-instrumented
+within the "live within" window) and has data of at least one other kind in Grail**. An ID that appears in a log attribute
+(named after a tag key or one of the "additional log attribute names") also counts as live, for logs that no tagged entity
+wrote. Retired or never-instrumented
 applications never reach the picker or the leaderboard. The other kinds, each written to the catalog as a count column:
 
 | Column | Meaning |
@@ -106,6 +111,12 @@ its IDs is on a Smartscape node and the application has other data. The workflow
 a cloud tag, a Guardian tag or a name maps an alternate ID to the primary one through that table, so an entity tagged with an
 alternate ID counts for the application, and an entity tagged with two of its IDs counts once. If the table has several rows for the
 same primary ID, the first one wins, and an alternate that is another application's primary ID is ignored.
+**Retired and inactive applications.** A source row is left out of the catalog, and out of the scoring, when its status value
+(the column mapped as "Operational status") is `retired`, `inactive`, `decommissioned`, `obsolete`, `disposed` or `false`, or when its name
+carries a marker such as `[RETIRED]` or `(DECOMMISSIONED)`. The workflow lists their IDs (alternates included, unless another active row uses
+the same ID) in `/lookups/dtsrepoweredapp/inactive_apps` (appId, name, status). The leaderboard and the daily snapshot skip those IDs. The rule
+only sees the mapped status column: a lifecycle column that is not mapped (for example "Obsolete" in a separate column) has no effect.
+To list such applications again, empty `INACTIVE_STATUSES` and the name marker in the catalog workflow template and redeploy it.
 **After changing the identifier columns, or upgrading to a version that uses them, run this workflow first**: the app and the
 other workflows read `app_ids`, and the app shows a warning until it exists. With a single identifier column nothing changes.
 
@@ -295,7 +306,7 @@ Workflows to deploy:
 | Workflow | Writes | Schedule |
 |---|---|---|
 | DT-SRE APP: Build /lookups/dtsrepoweredapp/cmdb (application catalog from your AppId source table) (step 2.2) | `/lookups/dtsrepoweredapp/cmdb` | daily |
-| DT-SRE APP: Seed /lookups/dtsrepoweredapp/entity_severity (starter list of user-facing services) (optional, step 2.4) | `/lookups/dtsrepoweredapp/entity_severity` (only if it is missing, a placeholder or an earlier starter) | none; run manually |
+| DT-SRE APP: Seed /lookups/dtsrepoweredapp/entity_severity (starter list of user-facing services) (optional, step 2.4) | `/lookups/dtsrepoweredapp/entity_severity` (only if it is missing, a placeholder or an earlier starter) | daily 05:30 UTC |
 | DT-SRE APP: Refresh /lookups/dtsrepoweredapp/critical_services (entity_severity resolved to entity IDs) | `/lookups/dtsrepoweredapp/critical_services` | none; run manually |
 | DT-SRE APP: Refresh /lookups/dtsrepoweredapp/guardians (SRG by AppId) | `/lookups/dtsrepoweredapp/guardians` | daily |
 | DT-SRE APP: Refresh /lookups/dtsrepoweredapp/slo_dashboards (SLO dashboards by AppId) | `/lookups/dtsrepoweredapp/slo_dashboards` | daily |

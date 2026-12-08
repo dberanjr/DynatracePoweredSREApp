@@ -8,7 +8,7 @@ import { AppContextBanner } from "../components/AppContextBanner";
 import { SimpleTable } from "../components/SimpleTable";
 
 import { APP_ID_FIELD } from "../settings/appSettings";
-import { parseAppIdFromTags } from "../queries/maturityQueries";
+import { parseAppIdFromTags, deploymentsOfApp } from "../queries/maturityQueries";
 interface Props {
   appId: string;
   timeframe: { from: string; to: string };
@@ -190,12 +190,8 @@ ${parseAppIdFromTags("tags")}
 | summarize Count = count()`;
 
   const deploysQuery = `fetch events, ${tf}
-| filter event.kind == "DAVIS_EVENT"
 | filter event.type == "CUSTOM_DEPLOYMENT"
-| expand affected_entity_tags
-${parseAppIdFromTags("affected_entity_tags")}
-| filter isNotNull(appId)
-| filter lower(appId) == lower("${appId}")
+${deploymentsOfApp(appId)}
 | summarize Count = count()`;
 
   // ── Detail table queries ──
