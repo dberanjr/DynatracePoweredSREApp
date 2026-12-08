@@ -186,6 +186,50 @@ mustReject("too many levels", (r) => r.map((x, i) => ({ ...x, level_order: Strin
   const p6 = now.parseModelRows(now.draftToRows(d6));
   if (p6.errors.length || p6.model.assignments.length !== 29) fail("a signal left out of the draft must not be scored");
 }
+// Scorecards regrouped into the customer's levels. Fabricated per-app records, one per built-in level: every check "pass" at an
+// even position and "fail" at an odd one, points to match (the Cloud signal is always 1, the fixed-0 signals and Runbooks 0).
+{
+  const originals = model.levels.map((lv) => {
+    const record = { [`${lv.id} Score`]: "0 / 0" };
+    now.SIGNALS.filter((x) => x.defaultLevel === lv.id).forEach((sg, i) => {
+      const key = now.checkKeyOfSignal(sg);
+      const pass = sg.pass.kind === "fixed" ? sg.pass.value === 1 : sg.pass.kind === "client" ? false : i % 2 === 1;
+      record[key] = pass ? "pass ok" : "fail no";
+      record[`@${i + 1}`] = pass ? 1 : 0;
+    });
+    return { level: lv.id, record };
+  });
+  const pointsOf = (sigs) => sigs.reduce((t, sg) => t + (originals.find((o) => o.level === sg.defaultLevel).record[`@${now.checkKeyOfSignal(sg).split(".")[0]}`]), 0);
+  // The built-in model gives back each level's checks, in order, with the level's own points.
+  const same = now.regroupRecords(model, originals);
+  for (const [i, lv] of model.levels.entries()) {
+    const want = Object.keys(originals[i].record).filter((k) => !k.includes("Score") && !k.startsWith("@"));
+    const got = Object.keys(same[i].record).filter((k) => !k.includes("Score") && !k.startsWith("@"));
+    if (got.join("|") !== want.join("|")) fail(`regrouping the built-in model changed the checks of ${lv.id}`);
+    const pts = pointsOf(now.SIGNALS.filter((x) => x.defaultLevel === lv.id));
+    if (same[i].record[`${lv.id} Score`] !== `${pts} / ${now.levelMax(lv.id)}`) fail(`regrouped ${lv.id} score is ${same[i].record[`${lv.id} Score`]}, expected ${pts} / ${now.levelMax(lv.id)}`);
+    if (same[i].record[now.REGROUPED_MARKER] !== true) fail("a regrouped record must carry the marker");
+  }
+  // Another model: checks follow the signals, with the weight on the points.
+  const m2 = now.parseModelRows([
+    { signal_id: "oneagent_deployed", level_order: "1", level_name: "A", weight: "3" },
+    { signal_id: "tracing_validated", level_order: "1", level_name: "A" },
+    { signal_id: "slos_created", level_order: "2", level_name: "B" },
+    { signal_id: "cloud", level_order: "2", level_name: "B", weight: "2" },
+    { signal_id: "runbooks_linked", level_order: "2", level_name: "B" },
+  ]).model;
+  const r2 = now.regroupRecords(m2, originals);
+  const keys2 = (r) => Object.keys(r.record).filter((k) => !k.includes("Score") && !k.startsWith("@"));
+  if (keys2(r2[0]).join("|") !== "1. OneAgent Deployed|2. Tracing Validated" || keys2(r2[1]).join("|") !== "6. Cloud|2. SLOs Created|4. Runbooks Linked") fail(`regrouped checks are ${keys2(r2[0])} / ${keys2(r2[1])}`);
+  // oneagent (position 1: fail, 0) and tracing (position 2: pass, 1) in level 1; slos (position 2: pass), cloud (fixed 1, weight 2), runbooks (client, fail) in level 2
+  if (r2[0].record["L1 Score"] !== "1 / 4" || r2[1].record["L2 Score"] !== "3 / 4") fail(`regrouped scores are ${r2[0].record["L1 Score"]} and ${r2[1].record["L2 Score"]}`);
+  // A client signal earns its point from its status (the live override sets it); without points columns every signal does.
+  const live = structuredClone(originals); live[2].record["4. Runbooks Linked"] = "pass 2 runbook(s)";
+  if (now.regroupRecords(m2, live)[1].record["L2 Score"] !== "4 / 4") fail("a passing Runbooks Linked status must earn its point");
+  const bare = structuredClone(originals); for (const o of bare) for (const k of Object.keys(o.record)) if (k.startsWith("@")) delete o.record[k];
+  if (now.regroupRecords(m2, bare)[0].record["L1 Score"] !== "1 / 4") fail("without points columns the status decides the points");
+  if (now.signalOfCheckKey("5. Alert Noise Review")?.id !== "alert_noise_review" || now.signalOfCheckKey("nope")) fail("signalOfCheckKey must find a signal by its scorecard key");
+}
 // A real custom table: three levels, with a gap in the order, a weight and a missing colour.
 const custom = now.parseModelRows([
   { signal_id: "oneagent_deployed", level_order: "10", level_name: "Foundation", level_color: "", weight: "" },

@@ -151,8 +151,10 @@ const Editor = ({ current }: { current: ReturnType<typeof useMaturityModel> }) =
       </p>
 
       <div role="status" style={{ ...cardStyle, borderColor: "#B7791F", background: "rgba(183,121,31,0.10)" }}>
-        <strong>Where this applies today:</strong> the maturity leaderboard. The scorecards, the trend chart, the Definitions tab and the daily snapshot still use the
-        built-in five levels until they are updated, so history recorded by the snapshot does not follow a custom model yet.
+        <strong>Where this applies:</strong> the maturity leaderboard, the scorecards (and their definitions), the landing page and the daily snapshot. The pages
+        titled for a built-in level (AI Ops, Proactive, Golden Signals) and the Readiness page are not driven by the model.{" "}
+        <strong>Changing the model changes the scale of the scores:</strong> snapshot history recorded before the change is on the old levels (each point on the trend
+        chart keeps its own).
       </div>
       {current.errors.length > 0 && (
         <div role="alert" style={{ ...cardStyle, borderColor: "#C4233B", background: "rgba(196,35,59,0.10)" }}>

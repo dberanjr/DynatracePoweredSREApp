@@ -171,8 +171,8 @@ export default async function () {
         snapshotDate,
         ...levelScores,
         total, totalMax: TOTAL_MAX, pct, grade,
-        // Which model scored this event, so history can be read against it: its content fingerprint and its level names.
-        modelId, levelNames: model.levels.map((l) => l.name).join('|'),
+        // Which model scored this event, so history can be read against it: its content fingerprint, its level names and each level's maximum.
+        modelId, levelNames: model.levels.map((l) => l.name).join('|'), levelMaxes: maxima.join('|'),
       },
     });
   }

@@ -7,31 +7,33 @@
 // hand-rolled SVG line+gradient-area technique, extended with a fixed
 // 0-100% domain (not auto min/max) and level-up markers.
 import React, { useState } from "react";
-import { LEVEL_META } from "./checkDetailConfigs";
 import { LevelId } from "./checkStatus";
 import { SkeletonBar } from "./SkeletonBar";
+import { useModelContext } from "../hooks/MaturityModelContext";
 
-// Keep in sync with checkDetailConfigs.ts's LEVEL_CHECK_COUNT and the
-// workflow's own totalMax (7+6+7+5+5 = 30).
-const LEVEL_MAX: Record<LevelId, number> = { L1: 7, L2: 6, L3: 7, L4: 5, L5: 5 };
-const LEVEL_ORDER: LevelId[] = ["L1", "L2", "L3", "L4", "L5"];
+// Snapshots written before the maturity model existed carry no level maxima: they were scored with the built-in model.
+const LEGACY_MAXIMA = [7, 6, 7, 5, 5];
+const MAX_LEVELS_IN_HISTORY = 7;
 
 export interface MaturityTrendPoint {
   date: string; // snapshotDate, YYYY-MM-DD
-  l1: number; l2: number; l3: number; l4: number; l5: number;
+  /** Score per level, in the order of the model that scored the snapshot. */
+  scores: number[];
+  /** That model's level maxima (from the event, or the built-in ones for an older event). */
+  maxima: number[];
   total: number;
   pct: number;
   grade: LevelId;
 }
 
 export function parseTrendRecord(r: Record<string, unknown>): MaturityTrendPoint {
+  const fromEvent = (typeof r.levelMaxes === "string" ? r.levelMaxes : "").split("|").map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0);
+  const maxima = fromEvent.length > 0 ? fromEvent : LEGACY_MAXIMA;
+  const scores = maxima.slice(0, MAX_LEVELS_IN_HISTORY).map((_, i) => Number(r[`l${i + 1}Score`] ?? 0));
   return {
     date: String(r.snapshotDate ?? ""),
-    l1: Number(r.l1Score ?? 0),
-    l2: Number(r.l2Score ?? 0),
-    l3: Number(r.l3Score ?? 0),
-    l4: Number(r.l4Score ?? 0),
-    l5: Number(r.l5Score ?? 0),
+    scores,
+    maxima: maxima.slice(0, MAX_LEVELS_IN_HISTORY),
     total: Number(r.total ?? 0),
     pct: Number(r.pct ?? 0),
     grade: (String(r.grade ?? "L1") as LevelId),
@@ -45,6 +47,7 @@ interface Props {
 
 export const MaturityTrendChart = ({ records, isLoading }: Props) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const { levelInfo } = useModelContext();
 
   if (isLoading) {
     return (
@@ -106,12 +109,12 @@ export const MaturityTrendChart = ({ records, isLoading }: Props) => {
       <svg width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" style={{ display: "block", overflow: "visible" }}>
         <defs>
           <linearGradient id={gradId} x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor={LEVEL_META[latest.grade].color} stopOpacity="0.35" />
-            <stop offset="100%" stopColor={LEVEL_META[latest.grade].color} stopOpacity="0" />
+            <stop offset="0%" stopColor={levelInfo(latest.grade).color} stopOpacity="0.35" />
+            <stop offset="100%" stopColor={levelInfo(latest.grade).color} stopOpacity="0" />
           </linearGradient>
         </defs>
         <path d={areaPath} fill={`url(#${gradId})`} />
-        <path d={linePath} fill="none" stroke={LEVEL_META[latest.grade].color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d={linePath} fill="none" stroke={levelInfo(latest.grade).color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         {coords.map((c, i) => {
           const leveledUp = i > 0 && points[i].grade !== points[i - 1].grade;
           const r = leveledUp ? 4 : hoverIdx === i ? 3.5 : 0;
@@ -122,7 +125,7 @@ export const MaturityTrendChart = ({ records, isLoading }: Props) => {
               cx={c.x}
               cy={c.y}
               r={r}
-              fill={leveledUp ? LEVEL_META[points[i].grade].color : "#fff"}
+              fill={leveledUp ? levelInfo(points[i].grade).color : "#fff"}
               stroke={leveledUp ? "#fff" : "none"}
               strokeWidth={leveledUp ? 1 : 0}
             />
@@ -164,13 +167,13 @@ export const MaturityTrendChart = ({ records, isLoading }: Props) => {
           <div style={{ fontWeight: 700, marginBottom: 4 }}>
             {points[hoverIdx].date} — {points[hoverIdx].pct}%
           </div>
-          {LEVEL_ORDER.map((lv) => {
-            const key = lv.toLowerCase() as "l1" | "l2" | "l3" | "l4" | "l5";
+          {points[hoverIdx].scores.map((score, i) => {
+            const lv = `L${i + 1}`;
             return (
               <div key={lv} style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                <span style={{ color: LEVEL_META[lv].color, fontWeight: 700 }}>{lv}</span>
+                <span style={{ color: levelInfo(lv).color, fontWeight: 700 }}>{lv}</span>
                 <span>
-                  {points[hoverIdx][key]}/{LEVEL_MAX[lv]}
+                  {score}/{points[hoverIdx].maxima[i]}
                 </span>
               </div>
             );

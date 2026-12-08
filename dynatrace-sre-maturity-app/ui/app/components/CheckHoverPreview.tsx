@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom";
-import { CHECK_DETAIL_CONFIGS, LEVEL_META } from "./checkDetailConfigs";
+import { CHECK_DETAIL_CONFIGS } from "./checkDetailConfigs";
+import { useModelContext } from "../hooks/MaturityModelContext";
 import { getStatus } from "./checkStatus";
 import { HardcodedBadge } from "./HardcodedBadge";
 
@@ -66,7 +67,9 @@ export const CheckHoverPreview = ({ checkKey, value, accentColor, children }: Pr
   const config = CHECK_DETAIL_CONFIGS[checkKey];
   const status = getStatus(value);
   const display = value.replace(/^(pass|fail|warn|n\/a)\s*/i, "");
-  const levelInfo = config ? LEVEL_META[config.level] : null;
+  // The level that holds this check in the customer's model (its built-in level when the model is the built-in one).
+  const { levelOfCheck } = useModelContext();
+  const levelInfo = levelOfCheck(checkKey) ?? null;
   // passLogic is usually "Pass: ..." or "N/A: ...", but a couple of
   // known-not-yet-live checks are a single plain sentence with no leading
   // label — only split off a label when the text before the colon reads
@@ -112,7 +115,7 @@ export const CheckHoverPreview = ({ checkKey, value, accentColor, children }: Pr
                     padding: "2px 7px",
                   }}
                 >
-                  {config.level}
+                  {levelInfo?.id ?? config.level}
                 </span>
                 <span style={{ fontSize: 13, fontWeight: 600, flex: 1, minWidth: 0 }}>
                   {checkKey.replace(/^\d+\.\s*/, "")}

@@ -1,7 +1,8 @@
 import React from "react";
 import { Flex } from "@dynatrace/strato-components/layouts";
-import { LEVEL_META, LEVEL_CHECK_COUNT, CHECK_DETAIL_CONFIGS } from "./checkDetailConfigs";
-import { LevelRecord, LevelId, getStatus, flattenChecks, splitByOwnership } from "./checkStatus";
+import { CHECK_DETAIL_CONFIGS } from "./checkDetailConfigs";
+import { LevelRecord, LevelId, getStatus, flattenChecks, splitByOwnership, checkKeysOf } from "./checkStatus";
+import { useModelContext, type LevelInfo } from "../hooks/MaturityModelContext";
 import { CheckHoverPreview } from "./CheckHoverPreview";
 import { HardcodedBadge } from "./HardcodedBadge";
 import { SkeletonBar } from "./SkeletonBar";
@@ -35,34 +36,35 @@ function parseScore(record: Record<string, unknown>): { current: number; total: 
   return match ? { current: parseInt(match[1], 10), total: parseInt(match[2], 10) } : { current: 0, total: 0 };
 }
 
-function getCurrentLevel(levelRecords: LevelRecord[]): { grade: LevelId; title: string; color: string } {
-  const order: LevelId[] = ["L1", "L2", "L3", "L4", "L5"];
-  const THRESHOLD = 0.8;
+// A cumulative walk up the levels of the maturity model: a level is met when its score is at least `threshold` of its maximum.
+function getCurrentLevel(levelRecords: LevelRecord[], levels: LevelInfo[], threshold: number): { grade: LevelId; title: string; color: string } {
   let currentIdx = 0;
-  for (let i = 0; i < order.length; i++) {
-    const lr = levelRecords.find((l) => l.level === order[i]);
+  for (let i = 0; i < levels.length; i++) {
+    const lr = levelRecords.find((l) => l.level === levels[i].id);
     const { current, total } = lr ? parseScore(lr.record) : { current: 0, total: 0 };
     const pct = total > 0 ? current / total : 0;
-    if (pct >= THRESHOLD) currentIdx = Math.min(i + 1, order.length - 1);
+    if (pct >= threshold) currentIdx = Math.min(i + 1, levels.length - 1);
     else { currentIdx = i; break; }
   }
-  const grade = order[currentIdx];
-  return { grade, title: LEVEL_META[grade].title, color: LEVEL_META[grade].color };
+  const info = levels[currentIdx];
+  return { grade: info.id, title: info.title, color: info.color };
 }
 
-function RingsChart({ order, levelPcts }: { order: LevelId[]; levelPcts: number[] }) {
+function RingsChart({ levels, levelPcts }: { levels: LevelInfo[]; levelPcts: number[] }) {
   const size = 156;
   const cx = size / 2;
   const cy = size / 2;
-  const strokeWidth = 8;
-  const gap = 3;
   const baseRadius = 19;
+  // Up to seven rings must fit in the circle: the rings get thinner and closer together as levels are added.
+  const step = levels.length > 1 ? Math.min(11, (size / 2 - 8 - baseRadius) / (levels.length - 1)) : 11;
+  const strokeWidth = Math.min(8, step - 2);
 
   return (
     <div style={{ position: "relative", width: size, height: size, flexShrink: 0 }}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        {order.map((level, i) => {
-          const radius = baseRadius + i * (strokeWidth + gap);
+        {levels.map((info, i) => {
+          const level = info.id;
+          const radius = baseRadius + i * step;
           const circumference = 2 * Math.PI * radius;
           const pct = Math.max(0, Math.min(1, levelPcts[i]));
           const offset = circumference - pct * circumference;
@@ -75,7 +77,7 @@ function RingsChart({ order, levelPcts }: { order: LevelId[]; levelPcts: number[
                   cy={cy}
                   r={radius}
                   fill="none"
-                  stroke={LEVEL_META[level].color}
+                  stroke={info.color}
                   strokeWidth={strokeWidth}
                   strokeDasharray={circumference}
                   strokeDashoffset={offset}
@@ -91,18 +93,18 @@ function RingsChart({ order, levelPcts }: { order: LevelId[]; levelPcts: number[
   );
 }
 
-function RingsLegend({ order, levelPcts }: { order: LevelId[]; levelPcts: number[] }) {
+function RingsLegend({ levels, levelPcts }: { levels: LevelInfo[]; levelPcts: number[] }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
       <span style={{ fontSize: 9.5, fontWeight: 700, letterSpacing: 1, color: "rgba(255,255,255,.4)", textTransform: "uppercase" }}>
         Rings · Inside out
       </span>
-      {order.map((level, i) => (
-        <div key={level} style={{ display: "flex", alignItems: "center", gap: 7 }}>
-          <span style={{ width: 7, height: 7, borderRadius: "50%", background: LEVEL_META[level].color, flexShrink: 0 }} />
-          <span style={{ fontSize: 11, fontWeight: 700, color: "rgba(255,255,255,.85)", flexShrink: 0 }}>{level}</span>
+      {levels.map((info, i) => (
+        <div key={info.id} style={{ display: "flex", alignItems: "center", gap: 7 }}>
+          <span style={{ width: 7, height: 7, borderRadius: "50%", background: info.color, flexShrink: 0 }} />
+          <span style={{ fontSize: 11, fontWeight: 700, color: "rgba(255,255,255,.85)", flexShrink: 0 }}>{info.id}</span>
           <span style={{ fontSize: 11, color: "rgba(255,255,255,.55)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {LEVEL_META[level].title}
+            {info.title}
           </span>
           <span style={{ marginLeft: "auto", fontSize: 11, fontWeight: 700, color: "rgba(255,255,255,.85)", flexShrink: 0, paddingLeft: 8 }}>
             {Math.round(levelPcts[i] * 100)}%
@@ -139,20 +141,19 @@ function ModeToggle({ mode, onModeChange }: { mode: "engineer" | "executive"; on
   );
 }
 
-const LEVEL_ORDER: LevelId[] = ["L1", "L2", "L3", "L4", "L5"];
-
 export const MaturitySpine = ({ levelRecords, isLoading, isRefreshing, mode, onModeChange, onCheckOpen, trendRecords }: Props) => {
-  // Sized from LEVEL_CHECK_COUNT (fixed regardless of app data) so the
+  const { levels, model } = useModelContext();
+  // Sized from the model's check counts (fixed regardless of app data) so the
   // skeleton occupies the exact same footprint as the real bars row below —
   // otherwise the page visibly reflows once the (often slow) L1 query and
   // its four siblings all resolve and the real content pops in.
   const skeletonBarsRow = (
     <div style={{ display: "flex", gap: mode === "executive" ? 24 : 18, alignItems: "flex-end" }}>
-      {LEVEL_ORDER.map((level) => (
-        <div key={level} style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+      {levels.map((info) => (
+        <div key={info.id} style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
           <SkeletonBar dark height={12} width="70%" />
           <div style={{ display: "flex", gap: 3 }}>
-            {Array.from({ length: LEVEL_CHECK_COUNT[level] ?? 6 }).map((_, i) => (
+            {Array.from({ length: info.checkCount || 6 }).map((_, i) => (
               <SkeletonBar key={i} dark height={mode === "executive" ? 44 : 22} style={{ flex: 1 }} />
             ))}
           </div>
@@ -185,8 +186,8 @@ export const MaturitySpine = ({ levelRecords, isLoading, isRefreshing, mode, onM
               <div style={{ display: "flex", gap: 18, alignItems: "center", flexShrink: 0 }}>
                 <SkeletonBar dark height={156} width={156} borderRadius={78} />
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {LEVEL_ORDER.map((lv) => (
-                    <SkeletonBar key={lv} dark height={11} width={140} />
+                  {levels.map((info) => (
+                    <SkeletonBar key={info.id} dark height={11} width={140} />
                   ))}
                 </div>
               </div>
@@ -204,16 +205,15 @@ export const MaturitySpine = ({ levelRecords, isLoading, isRefreshing, mode, onM
     );
   }
 
-  const order: LevelId[] = LEVEL_ORDER;
-  const totals = order.map((level) => {
-    const lr = levelRecords.find((l) => l.level === level);
+  const totals = levels.map((info) => {
+    const lr = levelRecords.find((l) => l.level === info.id);
     return lr ? parseScore(lr.record) : { current: 0, total: 0 };
   });
   const levelPcts = totals.map((t) => (t.total > 0 ? t.current / t.total : 0));
   const totalCurrent = totals.reduce((s, t) => s + t.current, 0);
   const totalPossible = totals.reduce((s, t) => s + t.total, 0);
   const gradePct = totalPossible > 0 ? Math.round((totalCurrent / totalPossible) * 100) : 0;
-  const { grade, title, color } = getCurrentLevel(levelRecords);
+  const { grade, title, color } = getCurrentLevel(levelRecords, levels, model.grading.threshold);
   const allChecks = flattenChecks(levelRecords);
   const failingChecks = allChecks.filter((c) => c.status === "fail" || c.status === "warn");
   const { platformGaps, quickWins } = splitByOwnership(failingChecks);
@@ -223,17 +223,18 @@ export const MaturitySpine = ({ levelRecords, isLoading, isRefreshing, mode, onM
 
   const barsRow = (
     <div style={{ display: "flex", gap: mode === "executive" ? 24 : 18, alignItems: "flex-end" }}>
-      {order.map((level) => {
+      {levels.map((info) => {
+        const level = info.id;
         const lr = levelRecords.find((l) => l.level === level);
         const { current, total } = lr ? parseScore(lr.record) : { current: 0, total: 0 };
-        const checkKeys = lr ? Object.keys(lr.record).filter((k) => !k.toLowerCase().includes("score")) : [];
+        const checkKeys = lr ? checkKeysOf(lr.record) : [];
         return (
           <div key={level} style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
             <Flex alignItems="baseline" gap={6}>
-              <span style={{ fontSize: 11.5, fontWeight: 900, color: LEVEL_META[level].color }}>{level}</span>
+              <span style={{ fontSize: 11.5, fontWeight: 900, color: info.color }}>{level}</span>
               {mode === "engineer" && (
                 <span style={{ fontSize: 11, color: "rgba(255,255,255,.55)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {LEVEL_META[level].title}
+                  {info.title}
                 </span>
               )}
               <span style={{ marginLeft: "auto", fontSize: 11, fontWeight: 600, color: "rgba(255,255,255,.8)" }}>
@@ -245,6 +246,7 @@ export const MaturitySpine = ({ levelRecords, isLoading, isRefreshing, mode, onM
                 <CheckCell
                   key={key}
                   levelId={level}
+                  accent={info.color}
                   checkKey={key}
                   value={String(lr!.record[key])}
                   onCheckOpen={onCheckOpen}
@@ -296,8 +298,8 @@ export const MaturitySpine = ({ levelRecords, isLoading, isRefreshing, mode, onM
                 </Flex>
               </div>
               <div style={{ display: "flex", gap: 18, alignItems: "center" }}>
-                <RingsChart order={order} levelPcts={levelPcts} />
-                <RingsLegend order={order} levelPcts={levelPcts} />
+                <RingsChart levels={levels} levelPcts={levelPcts} />
+                <RingsLegend levels={levels} levelPcts={levelPcts} />
               </div>
             </div>
             <MaturityTrendChart records={trendRecords} isLoading={false} />
@@ -348,12 +350,14 @@ const STATUS_CELL_COLOR: Record<string, string> = {
 
 function CheckCell({
   levelId,
+  accent,
   checkKey,
   value,
   onCheckOpen,
   height,
 }: {
   levelId: LevelId;
+  accent: string;
   checkKey: string;
   value: string;
   onCheckOpen: Props["onCheckOpen"];
@@ -362,7 +366,7 @@ function CheckCell({
   const status = getStatus(value);
   const hardcoded = CHECK_DETAIL_CONFIGS[checkKey]?.hardcoded ?? false;
   return (
-    <CheckHoverPreview checkKey={checkKey} value={value} accentColor={LEVEL_META[levelId].color}>
+    <CheckHoverPreview checkKey={checkKey} value={value} accentColor={accent}>
       <div
         onClick={() => onCheckOpen(levelId, checkKey, value)}
         title={checkKey}

@@ -7,6 +7,7 @@ import { useDqlWithCache } from "../hooks/useDqlWithCache";
 import { COMPANY_NAME } from "../settings/appSettings";
 import { bulkQueryForLevel, levelMax, levelSignals, MAX_LEVELS, type MaturityModel } from "../queries/maturityQueries";
 import { useMaturityModel } from "../hooks/useMaturityModel";
+import { levelForPct } from "../hooks/MaturityModelContext";
 
 
 
@@ -38,16 +39,6 @@ const LEGACY_PILLARS = [
   { label: "Proactive", color: "#8D1CDC" },
   { label: "Auto", color: "#49C2B3" },
 ];
-// The overall level of an application or of the enterprise, from its overall percentage. Built-in model: the thresholds and
-// names this page has always used. A customer's model: the levels share 0-100% evenly.
-const LEGACY_LEVELS = [
-  { from: 0, label: "Observe", big: "Observability", color: "#3BACF0" },
-  { from: 30, label: "Measured", big: "Measured", color: "#1966FF" },
-  { from: 50, label: "AI-Assisted", big: "AI-Assisted", color: "#5E28E5" },
-  { from: 65, label: "Proactive", big: "Proactive", color: "#8D1CDC" },
-  { from: 80, label: "Autonomous", big: "Autonomous", color: "#49C2B3" },
-];
-
 interface Pillar { key: string; label: string; color: string; max: number }
 
 function pillarsFor(model: MaturityModel, custom: boolean): Pillar[] {
@@ -118,20 +109,6 @@ function getGradeColor(pct: number): string {
   if (pct >= 40) return "#C93FDB";
   if (pct >= 20) return "#8D1CDC";
   return "#dc3545";
-}
-
-function getMaturityLevel(pct: number, model: MaturityModel, custom: boolean): { level: string; label: string; big: string; color: string } {
-  const n = model.levels.length;
-  const legacy = !custom && n === LEGACY_LEVELS.length;
-  let idx = 0;
-  for (let i = 0; i < n; i++) {
-    const from = legacy ? LEGACY_LEVELS[i].from : (i * 100) / n;
-    if (pct >= from) idx = i;
-  }
-  const lv = model.levels[idx];
-  return legacy
-    ? { level: lv.id, label: LEGACY_LEVELS[idx].label, big: LEGACY_LEVELS[idx].big, color: LEGACY_LEVELS[idx].color }
-    : { level: lv.id, label: lv.name, big: lv.name, color: lv.color };
 }
 
 function getRankDisplay(i: number): string {
@@ -285,7 +262,7 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
     ? `The maturity model table has a mistake, so the built-in levels are shown: ${modelErrors.slice(0, 3).join("; ")}${modelErrors.length > 3 ? ` (and ${modelErrors.length - 3} more)` : ""}`
     : "";
   const eColor = getGradeColor(enterprisePct);
-  const enterpriseLevel = getMaturityLevel(enterprisePct, model, custom);
+  const enterpriseLevel = levelForPct(enterprisePct, model, custom);
   const gridColumns = `32px 2fr 1fr ${pillars.map(() => "1fr").join(" ")} 1.2fr`;
 
   return (
@@ -374,7 +351,7 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
         <div style={{ maxHeight: 750, overflowY: "auto" }}>
           {scores.map((app, i) => {
             const gc = getGradeColor(app.pct);
-            const ml = getMaturityLevel(app.pct, model, custom);
+            const ml = levelForPct(app.pct, model, custom);
             const isTop3 = i < 3;
 
             return (

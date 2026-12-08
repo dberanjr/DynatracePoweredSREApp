@@ -683,6 +683,50 @@ export const draftErrors = (d: ModelDraft): string[] => {
   return errors;
 };
 
+// ── Scorecards: the five per-app queries, regrouped into the customer's levels ───────────────────────────────────────────
+// The per-app scorecard queries (ScorecardsPage) are written per built-in level and return one text column per check, keyed
+// "<n>. <name>" (n counted inside the built-in level), plus one points column per check, "@<n>" (1 or 0, the same terms as the
+// level's score). A customer's model puts the same signals into other levels. regroupRecords re-builds a record per model level
+// from those results: the check columns keep their original keys (the detail modals and hover previews look checks up by them),
+// the order follows the model, and the score is the points of the signals the level holds. The marker "@regrouped" tells the
+// card code to keep that order and to ignore the "@" columns.
+export interface ScorecardRecord { level: string; record: Record<string, unknown> }
+
+/** The key a signal's check has in the per-app scorecard records: "<n>. <name>", n counted inside the built-in level. */
+export const checkKeyOfSignal = (signal: MaturitySignal): string =>
+  `${SIGNALS.filter((x) => x.defaultLevel === signal.defaultLevel).findIndex((x) => x.id === signal.id) + 1}. ${signal.name}`;
+
+/** The signal behind a scorecard check key, or undefined when the key is not one of the library's. */
+export const signalOfCheckKey = (key: string): MaturitySignal | undefined => SIGNALS.find((x) => checkKeyOfSignal(x) === key);
+
+export const REGROUPED_MARKER = "@regrouped";
+
+export const regroupRecords = (model: MaturityModel, originals: ScorecardRecord[]): ScorecardRecord[] => {
+  const byLevel = new Map(originals.map((o) => [o.level, o.record]));
+  return model.levels.map((lv, i) => {
+    const record: Record<string, unknown> = { [REGROUPED_MARKER]: true };
+    let current = 0;
+    let max = 0;
+    for (const { signal, weight } of levelSignals(lv.id, model)) {
+      max += weight;
+      const key = checkKeyOfSignal(signal);
+      const original = byLevel.get(signal.defaultLevel);
+      if (!original || !(key in original)) continue;
+      const status = String(original[key]);
+      record[key] = status;
+      const n = key.slice(0, key.indexOf("."));
+      const pts = original[`@${n}`];
+      const earned =
+        signal.pass.kind === "fixed" ? signal.pass.value
+        : signal.pass.kind === "client" || pts === undefined || pts === null ? (/^pass/i.test(status) ? 1 : 0)
+        : Number(pts) > 0 ? 1 : 0;
+      current += earned * weight;
+    }
+    record[`L${i + 1} Score`] = `${current} / ${max}`;
+    return { level: lv.id, record };
+  });
+};
+
 // ── Bulk queries, assembled from the signals of each level ───────────────────────────────────────────────────────────
 // A level's bulk query is: one row per application (tagged services, plus every catalog application, minus the retired
 // and inactive ones), then one lookup per DATA BLOCK the level's signals need, null-filled, then the derived columns

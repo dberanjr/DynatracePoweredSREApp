@@ -2,14 +2,11 @@ import React, { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Heading, Paragraph } from "@dynatrace/strato-components/typography";
-import { CHECK_DETAIL_CONFIGS, LEVEL_META, CheckDetailConfig } from "../components/checkDetailConfigs";
+import { CHECK_DETAIL_CONFIGS, CheckDetailConfig } from "../components/checkDetailConfigs";
+import { useModelContext, type LevelInfo } from "../hooks/MaturityModelContext";
+import { checkKeyOfSignal, levelSignals } from "../queries/maturityQueries";
 
-type Level = "L1" | "L2" | "L3" | "L4" | "L5";
-const LEVELS: Level[] = ["L1", "L2", "L3", "L4", "L5"];
-
-function isLevel(v: string | null): v is Level {
-  return !!v && (LEVELS as string[]).includes(v);
-}
+type Level = string;
 
 // Minimal DQL syntax highlighter — renders a code block with line-level comment dimming.
 function DQLBlock({ code }: { code: string }) {
@@ -207,9 +204,12 @@ function CheckDefinitionCard({ label, config }: { label: string; config: CheckDe
   );
 }
 
-function LevelPanel({ level }: { level: Level }) {
-  const meta = LEVEL_META[level];
-  const checks = Object.entries(CHECK_DETAIL_CONFIGS).filter(([, cfg]) => cfg.level === level);
+function LevelPanel({ level, meta }: { level: Level; meta: LevelInfo }) {
+  const { model } = useModelContext();
+  // The checks the maturity model puts in this level, in its order (each is described once, whichever level holds it).
+  const checks = levelSignals(level, model)
+    .map(({ signal }) => [checkKeyOfSignal(signal), CHECK_DETAIL_CONFIGS[checkKeyOfSignal(signal)]] as const)
+    .filter((entry): entry is readonly [string, CheckDetailConfig] => !!entry[1]);
 
   return (
     <div>
@@ -258,22 +258,17 @@ export const DefinitionsPage = () => {
   // tab opens on the level the user actually clicked from, not always L1.
   const [searchParams] = useSearchParams();
   const levelParam = searchParams.get("level");
-  const [activeLevel, setActiveLevel] = useState<Level>(isLevel(levelParam) ? levelParam : "L1");
-
-  const tabColors: Record<Level, string> = {
-    L1: "#57C0F4",
-    L2: "#2E3EEA",
-    L3: "#611CD9",
-    L4: "#B23BE4",
-    L5: "#E436FF",
-  };
+  const { levels, model } = useModelContext();
+  const [picked, setPicked] = useState<Level | null>(null);
+  const activeLevel: Level = [picked, levelParam].find((v): v is string => !!v && levels.some((l) => l.id === v)) ?? levels[0].id;
+  const setActiveLevel = (lv: Level) => setPicked(lv);
 
   return (
     <Flex flexDirection="column" gap={0} padding={16}>
       <div style={{ marginBottom: 16 }}>
         <Heading level={3} style={{ margin: "0 0 4px" }}>SRE Maturity — Check Definitions</Heading>
         <Paragraph style={{ margin: 0, fontSize: 13, color: "var(--sre-text-secondary, #6F747F)" }}>
-          Full descriptions, pass/fail formulas, and DQL queries for every maturity check across L1–L5.
+          Full descriptions, pass/fail formulas, and DQL queries for every maturity check across {levels[0].id}–{levels[levels.length - 1].id}.
           Click "Show DQL" on any check to reveal the exact query logic used in the scorecard.
         </Paragraph>
       </div>
@@ -288,11 +283,11 @@ export const DefinitionsPage = () => {
           overflowX: "auto",
         }}
       >
-        {LEVELS.map((lv) => {
+        {levels.map((meta) => {
+          const lv = meta.id;
           const isActive = lv === activeLevel;
-          const color = tabColors[lv];
-          const meta = LEVEL_META[lv];
-          const count = Object.values(CHECK_DETAIL_CONFIGS).filter((c) => c.level === lv).length;
+          const color = meta.color;
+          const count = levelSignals(lv, model).length;
           return (
             <button
               key={lv}
@@ -353,7 +348,7 @@ export const DefinitionsPage = () => {
       </div>
 
       {/* Active level content */}
-      <LevelPanel level={activeLevel} />
+      <LevelPanel level={activeLevel} meta={levels.find((l) => l.id === activeLevel) ?? levels[0]} />
     </Flex>
   );
 };

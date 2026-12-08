@@ -9,8 +9,9 @@ import { SkeletonKeyframes } from "../components/SkeletonBar";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
 import { useDql } from "../hooks/useDql";
 import { useLiveCheckOverride, LiveCheckOverride } from "../hooks/useLiveCheckOverride";
-import { LevelId, LevelRecord } from "../components/checkStatus";
-import { SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines, CLOUD_FIELD, appEntityIdsQuery, parseAppEntityIds, logsLookupForApp, deploymentAppIdLines } from "../queries/maturityQueries";
+import { LevelId, LevelRecord, checkKeysOf } from "../components/checkStatus";
+import { useModelContext } from "../hooks/MaturityModelContext";
+import { levelSignals, regroupRecords, SLO_APP_ID_EXPR, appIdFromEntityTags, appIdFromProblemTags, hasTierLookup, appIdFromWorkflowTitle, appIdFromNameWords, expandAppId, canonNL, cloudAppIdLines, CLOUD_FIELD, appEntityIdsQuery, parseAppEntityIds, logsLookupForApp, deploymentAppIdLines } from "../queries/maturityQueries";
 
 import { SNAPSHOT_BUCKET, APP_ID_FIELD, LOAD, APP_ID_LABEL, APP_ID_CLOUD_TAG } from "../settings/appSettings";
 interface Props {
@@ -32,6 +33,9 @@ const runbooksLiveOverride: LiveCheckOverride = {
 };
 
 export const ScorecardsPage = ({ appId, timeframe }: Props) => {
+  // The customer's maturity model decides which checks sit in which level. The per-app queries below are written per built-in level;
+  // their results are regrouped into the model's levels once they are in (regroupRecords).
+  const { model, levels, levelInfo, isLoading: modelLoading } = useModelContext();
   // The L1 log signal filters the logs by this application's entity IDs (and tag-key attributes), so the IDs are resolved first.
   const { data: entityIdsData, isLoading: entityIdsLoading } = useDql({
     query: appId ? appEntityIdsQuery(appId) : "data record(skip = true) | limit 0",
@@ -215,6 +219,9 @@ ${logsLookupForApp(appId, entityIds)}
     + if(k8sClusters == 0 or k8sHealthy, 1, else: 0)
     + 1
     + if(rumApps > 0 or synthetics > 0, 1, else: 0)
+// One column per check holding the points it earned (1/0), in the same terms as passCount. The scorecards regroup the checks into the
+// customer's own levels (maturity model) and need each check's points on its own; "@" keeps them apart from the check columns.
+| fieldsAdd \`@1\` = if(hosts > 0, 1, else: 0), \`@2\` = if(services > 0, 1, else: 0), \`@3\` = if(logs > 0, 1, else: 0), \`@4\` = if(services > 0, 1, else: 0), \`@5\` = if(k8sClusters == 0 or k8sHealthy, 1, else: 0), \`@6\` = 1, \`@7\` = if(rumApps > 0 or synthetics > 0, 1, else: 0)
 | fieldsAdd \`L1 Score\` = concat(toString(passCount), " / 7")
 
 | fields
@@ -225,7 +232,14 @@ ${logsLookupForApp(appId, entityIds)}
     \`4. Smartscape Discovery\`,
     \`5. Kubernetes\`,
     \`6. Cloud\`,
-    \`7. RUM / Synthetics\``;
+    \`7. RUM / Synthetics\`,
+    \`@1\`,
+    \`@2\`,
+    \`@3\`,
+    \`@4\`,
+    \`@5\`,
+    \`@6\`,
+    \`@7\``;
 
   const l2Query = `// L2 Measured Reliability - Maturity Scorecard
 data record(${APP_ID_FIELD} = lower("${appId}"))
@@ -318,6 +332,9 @@ ${hasTierLookup()}
     + if(dashboards > 0, 1, else: 0)
     + if(sreAssessment > 0, 1, else: 0)
     + if(resolved > 0 or criticalCount == 0, 1, else: 0)
+// One column per check holding the points it earned (1/0), in the same terms as passCount. The scorecards regroup the checks into the
+// customer's own levels (maturity model) and need each check's points on its own; "@" keeps them apart from the check columns.
+| fieldsAdd \`@1\` = if(goldenSignalServices > 0, 1, else: 0), \`@2\` = if(sloCount > 0, 1, else: 0), \`@3\` = if(guardianCount > 0, 1, else: 0), \`@4\` = if(dashboards > 0, 1, else: 0), \`@5\` = if(sreAssessment > 0, 1, else: 0), \`@6\` = if(resolved > 0 or criticalCount == 0, 1, else: 0)
 | fieldsAdd \`L2 Score\` = concat(toString(passCount), " / 6")
 
 | fields
@@ -327,7 +344,13 @@ ${hasTierLookup()}
     \`3. Site Reliability Guardians Created\`,
     \`4. SLO Dashboards Published\`,
     \`5. SRE Assessment in ARD\`,
-    \`6. Critical Services Tagged\``;
+    \`6. Critical Services Tagged\`,
+    \`@1\`,
+    \`@2\`,
+    \`@3\`,
+    \`@4\`,
+    \`@5\`,
+    \`@6\``;
 
   const l3Query = `// L3 AI-Assisted Operations - Maturity Scorecard
 data record(${APP_ID_FIELD} = lower("${appId}"))
@@ -466,6 +489,9 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     + if(total7d == 0 or noisePct <= 50, 1, else: 0)
     + if(causalTotal == 0 or rootCausePct >= 40, 1, else: 0)
     + if(deployTotal > 0, 1, else: 0)
+// One column per check holding the points it earned (1/0), in the same terms as passCount. The scorecards regroup the checks into the
+// customer's own levels (maturity model) and need each check's points on its own; "@" keeps them apart from the check columns.
+| fieldsAdd \`@1\` = if(causalTotal > 0, 1, else: 0), \`@2\` = if(deployTotal > 0, 1, else: 0), \`@3\` = if(itsmWorkflows > 0, 1, else: 0), \`@4\` = 0, \`@5\` = if(total7d == 0 or noisePct <= 50, 1, else: 0), \`@6\` = if(causalTotal == 0 or rootCausePct >= 40, 1, else: 0), \`@7\` = if(deployTotal > 0, 1, else: 0)
 | fieldsAdd \`L3 Score\` = concat(toString(passCount), " / 7")
 
 | fields
@@ -476,7 +502,14 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     \`4. Runbooks Linked\`,
     \`5. Alert Noise Review\`,
     \`6. Problems with Root Cause\`,
-    \`7. DORA Metrics\``;
+    \`7. DORA Metrics\`,
+    \`@1\`,
+    \`@2\`,
+    \`@3\`,
+    \`@4\`,
+    \`@5\`,
+    \`@6\`,
+    \`@7\``;
 
   const l4Query = `// L4 Proactive Reliability - Maturity Scorecard
 data record(${APP_ID_FIELD} = lower("${appId}"))
@@ -592,6 +625,9 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     + 0
     + if(srgEventTriggered > 0, 1, else: 0)
     + 0
+// One column per check holding the points it earned (1/0), in the same terms as passCount. The scorecards regroup the checks into the
+// customer's own levels (maturity model) and need each check's points on its own; "@" keeps them apart from the check columns.
+| fieldsAdd \`@1\` = if(burnAlerts > 0, 1, else: 0), \`@2\` = if(scaleTargets > 0 or cloudTotal == 0, 1, else: 0), \`@3\` = 0, \`@4\` = if(srgEventTriggered > 0, 1, else: 0), \`@5\` = 0
 | fieldsAdd \`L4 Score\` = concat(toString(passCount), " / 5")
 
 | fields
@@ -600,7 +636,12 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     \`2. Dynamic Scaling / K8s Autoscaling\`,
     \`3. Predictive Forecasting\`,
     \`4. Release Impact Tracking\`,
-    \`5. Error Budget Gating\``;
+    \`5. Error Budget Gating\`,
+    \`@1\`,
+    \`@2\`,
+    \`@3\`,
+    \`@4\`,
+    \`@5\``;
 
   const l5Query = `// L5 Autonomous Reliability - Maturity Scorecard
 data record(${APP_ID_FIELD} = lower("${appId}"))
@@ -673,6 +714,9 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     + 0
     + if(total > 0 and enrichPct >= 50, 1, else: 0)
     + 0
+// One column per check holding the points it earned (1/0), in the same terms as passCount. The scorecards regroup the checks into the
+// customer's own levels (maturity model) and need each check's points on its own; "@" keeps them apart from the check columns.
+| fieldsAdd \`@1\` = if(workflows > 0, 1, else: 0), \`@2\` = if(workflows > 0, 1, else: 0), \`@3\` = 0, \`@4\` = if(total > 0 and enrichPct >= 50, 1, else: 0), \`@5\` = 0
 | fieldsAdd \`L5 Score\` = concat(toString(passCount), " / 5")
 
 | fields
@@ -681,7 +725,12 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     \`2. Workflow Automation\`,
     \`3. E2E Remediation Automated\`,
     \`4. Incident Auto-Enrichment\`,
-    \`5. AI Postmortem / PTASK in ARD\``;
+    \`5. AI Postmortem / PTASK in ARD\`,
+    \`@1\`,
+    \`@2\`,
+    \`@3\`,
+    \`@4\`,
+    \`@5\``;
 
   // Maturity trend — daily snapshot bizevents ingested by
   // workflows/sre-maturity-daily-snapshot.yaml (event.type
@@ -700,7 +749,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 | sort timestamp desc
 | dedup snapshotDate
 | sort timestamp asc
-| fields timestamp, snapshotDate, l1Score, l2Score, l3Score, l4Score, l5Score, total, totalMax, pct, grade`;
+| fields timestamp, snapshotDate, l1Score, l2Score, l3Score, l4Score, l5Score, l6Score, l7Score, total, totalMax, pct, grade, modelId, levelNames, levelMaxes`;
 
   const levelConfigs: { level: LevelId; label: string; query: string; color: string; liveOverride?: LiveCheckOverride }[] = [
     { level: "L1", label: "L1 — Full Observability", query: l1Query, color: "#57C0F4" },
@@ -722,16 +771,29 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
     return { ...lc, data, isLoading: isLoading || waitForIds, isRefreshing, error, apply };
   });
 
-  const levelRecords: LevelRecord[] = results.map((r) => {
+  // The five queries' results, per built-in level (with the live Runbooks override applied), then regrouped into the model's levels.
+  const queryRecords: LevelRecord[] = results.map((r) => {
     const rawRecord = (r.data?.records as Record<string, unknown>[] | undefined)?.[0];
     const record = rawRecord ? r.apply(rawRecord) : {};
     return { level: r.level, record };
   });
+  const levelRecords: LevelRecord[] = regroupRecords(model, queryRecords);
+
+  // A card waits only for the queries its own checks come from; it shows the first error among them.
+  const stateOfLevel = (id: string) => {
+    const sources = new Set(levelSignals(id, model).map((x) => x.signal.defaultLevel));
+    const used = results.filter((r) => sources.has(r.level));
+    return {
+      isLoading: modelLoading || used.some((r) => r.isLoading),
+      isRefreshing: used.some((r) => r.isRefreshing),
+      error: used.find((r) => r.error)?.error,
+    };
+  };
 
   const { data: trendData, isLoading: trendIsLoading, isRefreshing: trendIsRefreshing } = useDqlWithCache({ query: trendQuery });
   const trendRecords = (trendData?.records as Record<string, unknown>[] | undefined) ?? [];
 
-  const anyFirstLoad = results.some((r) => r.isLoading) || trendIsLoading;
+  const anyFirstLoad = modelLoading || results.some((r) => r.isLoading) || trendIsLoading;
   const anyRefreshing = results.some((r) => r.isRefreshing) || trendIsRefreshing;
 
   const [mode, setMode] = React.useState<"engineer" | "executive">("engineer");
@@ -741,9 +803,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
 
   const openLevelRecord = openCheck ? levelRecords.find((lr) => lr.level === openCheck.level) : undefined;
   const siblings = openLevelRecord
-    ? Object.keys(openLevelRecord.record)
-        .filter((k) => !k.toLowerCase().includes("score"))
-        .map((k) => ({ key: k, value: String(openLevelRecord.record[k]) }))
+    ? checkKeysOf(openLevelRecord.record).map((k) => ({ key: k, value: String(openLevelRecord.record[k]) }))
     : [];
 
   return (
@@ -775,19 +835,20 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
       {/* minmax(0, 1fr), not plain 1fr — a bare 1fr track's floor is its content's
           auto/min-content width, so a wide check row (long title + metric column)
           pushes the whole grid wider than the viewport instead of being clipped. */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 12, alignItems: "stretch" }}>
-        {results.map((r) => {
-          const lr = levelRecords.find((l) => l.level === r.level)!;
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(levels.length, 5)}, minmax(0, 1fr))`, gap: 12, alignItems: "stretch" }}>
+        {levels.map((info) => {
+          const lr = levelRecords.find((l) => l.level === info.id)!;
+          const state = stateOfLevel(info.id);
           return (
             <ScorecardCard
-              key={r.level}
-              level={r.level}
-              title={r.label}
-              accentColor={r.color}
-              record={r.isLoading ? undefined : lr.record}
-              isLoading={r.isLoading}
-              isRefreshing={r.isRefreshing}
-              error={r.error}
+              key={info.id}
+              level={info.id}
+              title={`${info.id} — ${info.title}`}
+              accentColor={info.color}
+              record={state.isLoading ? undefined : lr.record}
+              isLoading={state.isLoading}
+              isRefreshing={state.isRefreshing}
+              error={state.error}
               mode={mode}
               onCheckOpen={handleCheckOpen}
             />
@@ -802,7 +863,7 @@ data record(${APP_ID_FIELD} = lower("${appId}"))
           checkKey={openCheck.key}
           currentValue={openCheck.value}
           appId={appId}
-          accentColor={results.find((r) => r.level === openCheck.level)!.color}
+          accentColor={levelInfo(openCheck.level).color}
           onClose={() => setOpenCheck(null)}
           siblings={siblings}
           onNavigate={(key, value) => setOpenCheck({ level: openCheck.level, key, value })}
