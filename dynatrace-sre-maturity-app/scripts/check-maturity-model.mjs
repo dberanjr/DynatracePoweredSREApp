@@ -61,12 +61,18 @@ for (const n of [1, 2, 3, 4, 5]) {
 
 // 3. The model is well formed. (Done before 2, which relies on it.)
 const model = now.DEFAULT_MODEL;
+const signals = now.SIGNALS;
 const levelIds = model.levels.map((l) => l.id);
 if (levelIds.join() !== "L1,L2,L3,L4,L5") fail(`levels are ${levelIds.join()}, expected L1..L5`);
-if (model.checks.length !== 30) fail(`${model.checks.length} checks, expected 30`);
-const ids = model.checks.map((c) => c.id);
-if (new Set(ids).size !== ids.length) fail("check ids are not unique");
-for (const c of model.checks) if (!levelIds.includes(c.level)) fail(`check ${c.id} is on unknown level ${c.level}`);
+if (signals.length !== 30) fail(`${signals.length} signals, expected 30`);
+const ids = signals.map((s) => s.id);
+if (new Set(ids).size !== ids.length) fail("signal ids are not unique");
+for (const s of signals) if (!/^[a-z][a-z0-9_]*$/.test(s.id)) fail(`signal id "${s.id}" is not a lower-case slug`);
+if (model.assignments.length !== signals.length) fail("the built-in model must assign every signal exactly once");
+for (const a of model.assignments) {
+  if (!ids.includes(a.signal)) fail(`assignment of unknown signal ${a.signal}`);
+  if (!levelIds.includes(a.level)) fail(`signal ${a.signal} is assigned to unknown level ${a.level}`);
+}
 
 // 2. Every other copy of a level maximum or of the grading rule.
 const expectedMax = { L1: 7, L2: 6, L3: 7, L4: 5, L5: 5 };
@@ -85,11 +91,48 @@ for (const l of model.levels) {
   if (!m) fail(`LEVEL_META ${l.id} not found`);
   else if (m[1] !== l.name || m[2].toLowerCase() !== l.color.toLowerCase()) fail(`LEVEL_META ${l.id} is "${m[1]}" ${m[2]}, model says "${l.name}" ${l.color}`);
 }
-// Every check name the detail configs know (keyed "<n>. <name>") is in the model, and the other way round.
+// Every check the detail configs know (keyed "<n>. <name>", n counted within the level) is a signal of the model, and the other way round.
 const configNames = [...detail.matchAll(/^ {2}"(\d)\. ([^"]+)": \{\s*\n\s*level: "(L\d)"/gm)].map((m) => `${m[3]}-${m[1]}|${m[2]}`);
-const modelNames = model.checks.map((c) => `${c.id}|${c.name}`);
+const modelNames = [];
+for (const id of levelIds) now.levelSignals(id).forEach(({ signal }, i) => modelNames.push(`${id}-${i + 1}|${signal.name}`));
 for (const x of configNames) if (!modelNames.includes(x)) fail(`detail config has check "${x}" that the model lacks or names differently`);
 for (const x of modelNames) if (!configNames.includes(x)) fail(`model has check "${x}" that the detail configs lack or name differently`);
+
+// 4. The maturity_model table.
+const sameModel = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const rt = now.parseModelRows(now.defaultModelRows());
+if (rt.errors.length || !sameModel(rt.model, model)) fail(`the built-in model does not survive a round trip through the table format: ${rt.errors.join("; ") || "differs"}`);
+const none = now.parseModelRows([]);
+if (none.model !== model || none.custom) fail("an empty table must give the built-in model");
+const rows = () => now.defaultModelRows().map((r) => ({ ...r }));
+const mustReject = (label, mutate, expectText) => {
+  const r = rows(); const out = mutate(r) ?? r;
+  const res = now.parseModelRows(out);
+  if (res.model !== model || res.custom || !res.errors.some((e) => e.includes(expectText))) fail(`table check "${label}": expected an error containing "${expectText}", got ${JSON.stringify(res.errors)}`);
+};
+mustReject("unknown signal", (r) => { r[0].signal_id = "nope"; }, "not a known signal");
+mustReject("signal twice", (r) => { r[1].signal_id = r[0].signal_id; }, "appears twice");
+mustReject("bad order", (r) => { r[0].level_order = "0"; }, "level_order");
+mustReject("bad weight", (r) => { r[0].weight = "9"; }, "weight");
+mustReject("bad colour", (r) => { r[0].level_color = "blue"; }, "level_color");
+mustReject("two names for a level", (r) => { r[0].level_name = "Other"; }, "more than one name");
+mustReject("too many levels", (r) => r.map((x, i) => ({ ...x, level_order: String(i + 1), level_name: `Level ${i + 1}` })), "the most is");
+// A real custom table: three levels, with a gap in the order, a weight and a missing colour.
+const custom = now.parseModelRows([
+  { signal_id: "oneagent_deployed", level_order: "10", level_name: "Foundation", level_color: "", weight: "" },
+  { signal_id: "logs_correlated", level_order: "10", level_name: "Foundation" },
+  { signal_id: "slos_created", level_order: "20", level_name: "Managed", weight: "2" },
+  { signal_id: "predictive_forecasting", level_order: "30", level_name: "Leading" },
+]);
+if (!custom.custom || custom.errors.length) fail(`a valid custom table was rejected: ${custom.errors.join("; ")}`);
+else {
+  const ids3 = custom.model.levels.map((l) => l.id).join();
+  if (ids3 !== "L1,L2,L3") fail(`custom levels are ${ids3}, expected L1,L2,L3`);
+  if (now.levelMax("L1", custom.model) !== 2 || now.levelMax("L2", custom.model) !== 2 || now.levelMax("L3", custom.model) !== 1) fail("custom level maxima are wrong");
+  const l2 = now.scoreExpression("L2", custom.model);
+  if (l2.trim() !== "2 * if(sloCount > 0, 1, else: 0)") fail(`custom L2 score expression is ${JSON.stringify(l2)}`);
+  if (now.scoreExpression("L3", custom.model).trim() !== "0") fail("a level holding only a fixed-0 signal must score the constant 0");
+}
 
 const snap = readFileSync(join(root, "scripts/workflow-scripts/sre-maturity-daily-snapshot.script.template.js"), "utf8");
 const snapMax = snap.match(/const LEVEL_MAX = \{([^}]*)\}/);
@@ -105,4 +148,4 @@ if (failures.length) {
   console.error(`Maturity model check FAILED (${failures.length}):\n- ${failures.join("\n- ")}`);
   process.exit(1);
 }
-console.log(`Maturity model check passed: BULK_L1..L5 identical to ${BASELINE}; ${model.levels.length} levels, ${model.checks.length} checks; maxima ${levelIds.map((id) => `${id}=${now.levelMax(id)}`).join(" ")}; grade threshold ${model.grading.threshold}.`);
+console.log(`Maturity model check passed: BULK_L1..L5 identical to ${BASELINE}; ${model.levels.length} levels, ${signals.length} signals; table format round-trips and rejects bad tables; maxima ${levelIds.map((id) => `${id}=${now.levelMax(id)}`).join(" ")}; grade threshold ${model.grading.threshold}.`);

@@ -458,89 +458,167 @@ export const excludeInactiveApps = (): string => `| lookup [
 | fieldsRemove inactiveRow`;
 
 // ── The maturity model, as data ──────────────────────────────────────────────────────────────────────────────────────
-// A model is a list of levels and a list of checks. Each check belongs to one level and says how it passes. The built-in
-// model below is the five levels and 30 checks the app has always had; it must keep producing the same scores.
-// scripts/check-maturity-model.mjs proves that: it builds BULK_L1..L5 from this model and compares them, character for
-// character, with the queries of the last release that scored from hand-written formulas (commit 1dac2f9).
+// The model has two parts. The SIGNALS are a fixed library: each one is a check the app can compute, with the rule for
+// when it passes. The MODEL is the customer's choice: how many levels, what they are called, and which signals sit in
+// which level. The built-in model puts the 30 signals the app has always scored into five levels. A customer changes it
+// with a lookup table (/lookups/dtsrepoweredapp/maturity_model, one row per signal); with no table the built-in model applies.
 //
-// How a check passes (`pass`):
+// scripts/check-maturity-model.mjs proves the built-in model scores exactly as the hand-written formulas did: it builds
+// BULK_L1..L5 from this model and compares them, character for character, with the queries of the last release that scored
+// from hand-written formulas (commit 1dac2f9). It also proves the table format round-trips the built-in model and rejects bad tables.
+//
+// How a signal passes (`pass`):
 //   expr   a DQL boolean over the columns the level's bulk query computes (hostCount, sloCount, ...). Scores `weight`.
-//   fixed  a constant that is part of the score today: 1 for the L1 Cloud check, 0 for the checks no signal exists for
-//          yet (L4 predictive forecasting and error budget gating, L5 E2E remediation and AI postmortem).
-//   client a check the bulk DQL cannot compute. The DQL scores 0 and the app adds the point later (L3 Runbooks Linked,
+//   fixed  a constant that is part of the score today: 1 for the Cloud signal, 0 for the signals no data exists for yet
+//          (predictive forecasting, error budget gating, E2E remediation, AI postmortem).
+//   client a signal the bulk DQL cannot compute. The DQL scores 0 and the app adds the point later (Runbooks Linked,
 //          which reads the Documents API).
-// `weight` is how many points a passing check adds. Every built-in check weighs 1, so a level's maximum is its check count.
+// `weight` is how many points a passing signal adds. Every built-in assignment weighs 1, so a level's maximum is its signal count.
 export type CheckPass = { kind: "expr"; expr: string } | { kind: "fixed"; value: 0 | 1 } | { kind: "client" };
-export interface MaturityCheck { id: string; level: string; name: string; weight: number; pass: CheckPass }
+// `defaultLevel` is where the built-in model puts the signal ("L1".."L5"); the library order is the display order within a level.
+export interface MaturitySignal { id: string; name: string; defaultLevel: string; pass: CheckPass }
 export interface MaturityLevel { id: string; name: string; color: string }
+export interface MaturityAssignment { signal: string; level: string; weight: number }
 export interface MaturityModel {
   levels: MaturityLevel[];
-  checks: MaturityCheck[];
+  assignments: MaturityAssignment[];
   // The grade is a walk up the levels: a level counts as met when its score is at least `threshold` of its maximum.
   grading: { kind: "cumulative"; threshold: number };
 }
 
 const expr = (e: string): CheckPass => ({ kind: "expr", expr: e });
-const check = (level: string, n: number, name: string, pass: CheckPass): MaturityCheck => ({ id: `${level}-${n}`, level, name, weight: 1, pass });
+const sig = (id: string, defaultLevel: string, name: string, pass: CheckPass): MaturitySignal => ({ id, name, defaultLevel, pass });
+
+export const SIGNALS: MaturitySignal[] = [
+  sig("oneagent_deployed", "L1", "OneAgent Deployed", expr("hostCount > 0")),
+  sig("tracing_validated", "L1", "Tracing Validated", expr("serviceCount > 0")),
+  sig("logs_correlated", "L1", "Logs Correlated", expr("logCount > 0")),
+  sig("smartscape_discovery", "L1", "Smartscape Discovery", expr("serviceCount > 0")),
+  sig("kubernetes", "L1", "Kubernetes", expr("k8sCount == 0 or k8sHealthy")),
+  sig("cloud", "L1", "Cloud", { kind: "fixed", value: 1 }),
+  sig("rum_synthetics", "L1", "RUM / Synthetics", expr("rumCount > 0 or synCount > 0")),
+  sig("golden_signal_slis", "L2", "Golden Signal SLIs", expr("serviceCount > 0")),
+  sig("slos_created", "L2", "SLOs Created", expr("sloCount > 0")),
+  sig("guardians_created", "L2", "Site Reliability Guardians Created", expr("guardianCount > 0")),
+  sig("slo_dashboards", "L2", "SLO Dashboards Published", expr("dashboardCount > 0")),
+  sig("sre_assessment", "L2", "SRE Assessment in ARD", expr("hasTier > 0")),
+  sig("critical_services_tagged", "L2", "Critical Services Tagged", expr("resolved > 0 or criticalCount == 0")),
+  sig("causal_ai_detection", "L3", "Causal AI Detection + Event Correlation", expr("causalTotal > 0")),
+  sig("cicd_integration", "L3", "CI/CD Integration", expr("deployTotal > 0")),
+  sig("itsm_integration", "L3", "ITSM Integration", expr("itsmWorkflows > 0")),
+  sig("runbooks_linked", "L3", "Runbooks Linked", { kind: "client" }),
+  sig("alert_noise_review", "L3", "Alert Noise Review", expr("total7d == 0 or noisePct <= 50")),
+  sig("problems_with_root_cause", "L3", "Problems with Root Cause", expr("causalTotal == 0 or rootCausePct >= 40")),
+  sig("dora_metrics", "L3", "DORA Metrics", expr("deployTotal > 0")),
+  sig("slo_burn_rate_alerting", "L4", "SLO Burn Rate Alerting", expr("burnAlerts > 0")),
+  sig("dynamic_scaling", "L4", "Dynamic Scaling / K8s Autoscaling", expr("scaleTargets > 0 or cloudTotal == 0")),
+  sig("predictive_forecasting", "L4", "Predictive Forecasting", { kind: "fixed", value: 0 }),
+  sig("release_impact_tracking", "L4", "Release Impact Tracking", expr("srgEventTriggered > 0")),
+  sig("error_budget_gating", "L4", "Error Budget Gating", { kind: "fixed", value: 0 }),
+  sig("repetitive_tasks", "L5", "Repetitive Tasks Identified", expr("workflowCount > 0")),
+  sig("workflow_automation", "L5", "Workflow Automation", expr("workflowCount > 0")),
+  sig("e2e_remediation", "L5", "E2E Remediation Automated", { kind: "fixed", value: 0 }),
+  sig("incident_auto_enrichment", "L5", "Incident Auto-Enrichment", expr("totalProblems > 0 and enrichPct >= 50")),
+  sig("ai_postmortem", "L5", "AI Postmortem / PTASK in ARD", { kind: "fixed", value: 0 }),
+];
+
+// Colours given to a level that has none in the table: the built-in five, then more for custom models.
+export const LEVEL_COLORS = ["#57C0F4", "#2E3EEA", "#611CD9", "#B23BE4", "#E436FF", "#FF6EAE", "#FFA04D"];
+export const MAX_LEVELS = 7;
 
 export const DEFAULT_MODEL: MaturityModel = {
   levels: [
-    { id: "L1", name: "Full Observability", color: "#57C0F4" },
-    { id: "L2", name: "Measured Reliability", color: "#2E3EEA" },
-    { id: "L3", name: "AI-Assisted Operations", color: "#611CD9" },
-    { id: "L4", name: "Proactive Reliability", color: "#B23BE4" },
-    { id: "L5", name: "Autonomous Reliability", color: "#E436FF" },
+    { id: "L1", name: "Full Observability", color: LEVEL_COLORS[0] },
+    { id: "L2", name: "Measured Reliability", color: LEVEL_COLORS[1] },
+    { id: "L3", name: "AI-Assisted Operations", color: LEVEL_COLORS[2] },
+    { id: "L4", name: "Proactive Reliability", color: LEVEL_COLORS[3] },
+    { id: "L5", name: "Autonomous Reliability", color: LEVEL_COLORS[4] },
   ],
-  checks: [
-    check("L1", 1, "OneAgent Deployed", expr("hostCount > 0")),
-    check("L1", 2, "Tracing Validated", expr("serviceCount > 0")),
-    check("L1", 3, "Logs Correlated", expr("logCount > 0")),
-    check("L1", 4, "Smartscape Discovery", expr("serviceCount > 0")),
-    check("L1", 5, "Kubernetes", expr("k8sCount == 0 or k8sHealthy")),
-    check("L1", 6, "Cloud", { kind: "fixed", value: 1 }),
-    check("L1", 7, "RUM / Synthetics", expr("rumCount > 0 or synCount > 0")),
-    check("L2", 1, "Golden Signal SLIs", expr("serviceCount > 0")),
-    check("L2", 2, "SLOs Created", expr("sloCount > 0")),
-    check("L2", 3, "Site Reliability Guardians Created", expr("guardianCount > 0")),
-    check("L2", 4, "SLO Dashboards Published", expr("dashboardCount > 0")),
-    check("L2", 5, "SRE Assessment in ARD", expr("hasTier > 0")),
-    check("L2", 6, "Critical Services Tagged", expr("resolved > 0 or criticalCount == 0")),
-    check("L3", 1, "Causal AI Detection + Event Correlation", expr("causalTotal > 0")),
-    check("L3", 2, "CI/CD Integration", expr("deployTotal > 0")),
-    check("L3", 3, "ITSM Integration", expr("itsmWorkflows > 0")),
-    check("L3", 4, "Runbooks Linked", { kind: "client" }),
-    check("L3", 5, "Alert Noise Review", expr("total7d == 0 or noisePct <= 50")),
-    check("L3", 6, "Problems with Root Cause", expr("causalTotal == 0 or rootCausePct >= 40")),
-    check("L3", 7, "DORA Metrics", expr("deployTotal > 0")),
-    check("L4", 1, "SLO Burn Rate Alerting", expr("burnAlerts > 0")),
-    check("L4", 2, "Dynamic Scaling / K8s Autoscaling", expr("scaleTargets > 0 or cloudTotal == 0")),
-    check("L4", 3, "Predictive Forecasting", { kind: "fixed", value: 0 }),
-    check("L4", 4, "Release Impact Tracking", expr("srgEventTriggered > 0")),
-    check("L4", 5, "Error Budget Gating", { kind: "fixed", value: 0 }),
-    check("L5", 1, "Repetitive Tasks Identified", expr("workflowCount > 0")),
-    check("L5", 2, "Workflow Automation", expr("workflowCount > 0")),
-    check("L5", 3, "E2E Remediation Automated", { kind: "fixed", value: 0 }),
-    check("L5", 4, "Incident Auto-Enrichment", expr("totalProblems > 0 and enrichPct >= 50")),
-    check("L5", 5, "AI Postmortem / PTASK in ARD", { kind: "fixed", value: 0 }),
-  ],
+  assignments: SIGNALS.map((s) => ({ signal: s.id, level: s.defaultLevel, weight: 1 })),
   grading: { kind: "cumulative", threshold: 0.8 },
 };
 
-// The most a level can score: the weights of its checks. (`client` checks count: the app adds that point.)
-export const levelMax = (levelId: string, model: MaturityModel = DEFAULT_MODEL): number =>
-  model.checks.filter((c) => c.level === levelId).reduce((sum, c) => sum + c.weight, 0);
+// The signals assigned to a level, in library order, with the weight each adds.
+export const levelSignals = (levelId: string, model: MaturityModel = DEFAULT_MODEL): { signal: MaturitySignal; weight: number }[] => {
+  const byId = new Map(model.assignments.filter((a) => a.level === levelId).map((a) => [a.signal, a.weight]));
+  return SIGNALS.filter((s) => byId.has(s.id)).map((s) => ({ signal: s, weight: byId.get(s.id) as number }));
+};
 
-// The DQL that adds up a level's checks, for `| fieldsAdd l<n>Score =` in the bulk query. One term per check, in order.
+// The most a level can score: the weights of its signals. (`client` signals count: the app adds that point.)
+export const levelMax = (levelId: string, model: MaturityModel = DEFAULT_MODEL): number =>
+  levelSignals(levelId, model).reduce((sum, x) => sum + x.weight, 0);
+
+// The DQL that adds up a level's signals, for `| fieldsAdd l<n>Score =` in the bulk query. One term per signal.
 export const scoreExpression = (levelId: string, model: MaturityModel = DEFAULT_MODEL): string => {
-  const terms = model.checks
-    .filter((c) => c.level === levelId)
-    .map((c) => {
-      if (c.pass.kind === "client") return "0";
-      if (c.pass.kind === "fixed") return String(c.pass.value * c.weight);
-      const test = `if(${c.pass.expr}, 1, else: 0)`;
-      return c.weight === 1 ? test : `${c.weight} * ${test}`;
-    });
+  const terms = levelSignals(levelId, model).map(({ signal, weight }) => {
+    if (signal.pass.kind === "client") return "0";
+    if (signal.pass.kind === "fixed") return String(signal.pass.value * weight);
+    const test = `if(${signal.pass.expr}, 1, else: 0)`;
+    return weight === 1 ? test : `${weight} * ${test}`;
+  });
   return "    " + terms.join("\n    + ");
+};
+
+// ── The maturity_model table ─────────────────────────────────────────────────────────────────────────────────────────
+// One row per scored signal. Columns: signal_id, level_order, level_name, level_color, weight (level_color and weight may be blank).
+//   - level_order is the position of the level; the levels are the distinct orders, ranked, and called L1, L2, ... in that
+//     order. Gaps are fine (1, 2, 4 is three levels). A signal with no row is not scored.
+//   - A signal sits in one level only. The most levels is MAX_LEVELS, because each level costs one bulk query.
+//   - A table with no rows means "use the built-in model". A table with a mistake does the same, and says what was wrong.
+export interface ModelRow { signal_id?: unknown; level_order?: unknown; level_name?: unknown; level_color?: unknown; weight?: unknown }
+export interface ModelParse { model: MaturityModel; errors: string[]; custom: boolean }
+
+const clean = (v: unknown): string => (typeof v === "string" ? v.trim() : typeof v === "number" || typeof v === "boolean" ? String(v) : "");
+const HEX = /^#[0-9a-fA-F]{6}$/;
+
+// The built-in model as table rows: what a tenant starts from before it changes anything.
+export const defaultModelRows = (model: MaturityModel = DEFAULT_MODEL): Record<string, string>[] => {
+  const rows: Record<string, string>[] = [];
+  model.levels.forEach((lv, i) => {
+    for (const { signal, weight } of levelSignals(lv.id, model)) {
+      rows.push({ signal_id: signal.id, level_order: String(i + 1), level_name: lv.name, level_color: lv.color, weight: String(weight) });
+    }
+  });
+  return rows;
+};
+
+export const parseModelRows = (rows: ModelRow[] | null | undefined, base: MaturityModel = DEFAULT_MODEL): ModelParse => {
+  const given = (rows ?? []).filter((r) => clean(r.signal_id) !== "");
+  if (given.length === 0) return { model: base, errors: [], custom: false };
+  const errors: string[] = [];
+  const known = new Set(SIGNALS.map((s) => s.id));
+  const seen = new Set<string>();
+  const parsed: { signal: string; order: number; name: string; color: string; weight: number }[] = [];
+  given.forEach((r, i) => {
+    const where = `row ${i + 1}`;
+    const signal = clean(r.signal_id);
+    if (!known.has(signal)) errors.push(`${where}: "${signal}" is not a known signal`);
+    if (seen.has(signal)) errors.push(`${where}: signal "${signal}" appears twice; a signal belongs to one level`);
+    seen.add(signal);
+    const order = Number(clean(r.level_order));
+    if (!Number.isInteger(order) || order < 1) errors.push(`${where}: level_order "${clean(r.level_order)}" must be a whole number, 1 or more`);
+    const wRaw = clean(r.weight);
+    const weight = wRaw === "" ? 1 : Number(wRaw);
+    if (!Number.isInteger(weight) || weight < 1 || weight > 5) errors.push(`${where}: weight "${wRaw}" must be a whole number from 1 to 5`);
+    const color = clean(r.level_color);
+    if (color !== "" && !HEX.test(color)) errors.push(`${where}: level_color "${color}" must look like #1A2B3C`);
+    parsed.push({ signal, order, name: clean(r.level_name), color, weight });
+  });
+  const orders = [...new Set(parsed.map((p) => p.order).filter((o) => Number.isInteger(o) && o >= 1))].sort((a, b) => a - b);
+  if (orders.length > MAX_LEVELS) errors.push(`${orders.length} levels; the most is ${MAX_LEVELS}`);
+  const levels: MaturityLevel[] = orders.map((order, i) => {
+    const rowsOf = parsed.filter((p) => p.order === order);
+    const names = [...new Set(rowsOf.map((p) => p.name).filter((n) => n !== ""))];
+    if (names.length > 1) errors.push(`level_order ${order} has more than one name: ${names.map((n) => `"${n}"`).join(", ")}`);
+    if (names.length === 0) errors.push(`level_order ${order} has no level_name`);
+    const colors = [...new Set(rowsOf.map((p) => p.color).filter((c) => c !== ""))];
+    if (colors.length > 1) errors.push(`level_order ${order} has more than one level_color: ${colors.join(", ")}`);
+    return { id: `L${i + 1}`, name: names[0] ?? "", color: colors[0] ?? LEVEL_COLORS[i % LEVEL_COLORS.length] };
+  });
+  if (errors.length) return { model: base, errors, custom: false };
+  const levelOfOrder = new Map(orders.map((o, i) => [o, `L${i + 1}`]));
+  const assignments: MaturityAssignment[] = parsed.map((p) => ({ signal: p.signal, level: levelOfOrder.get(p.order) as string, weight: p.weight }));
+  return { model: { levels, assignments, grading: base.grading }, errors: [], custom: true };
 };
 
 // ── Bulk L1 query: per-app observability signals (matches scorecard L1 logic) ──
