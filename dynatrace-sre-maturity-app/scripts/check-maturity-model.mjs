@@ -47,16 +47,35 @@ try {
   rmSync(tmp, { recursive: true, force: true });
 }
 
-// 1. The five bulk queries.
+// 1. The bulk queries. L1 to L4 must equal the baseline apart from two documented changes made when the queries became
+//    assembled from signals (see "Bulk queries, assembled from the signals of each level" in maturityQueries.ts):
+//      - the service count column is serviceCount in every level (L3 and L4 called it svcCount);
+//      - L1 no longer null-fills serviceCount, which is never null.
+//    L5 changed shape (it now starts from the same rows as the other levels, where it used to start from problems), so its
+//    text cannot be compared. Its scores are compared on live tenants instead.
+const normalizeBaseline = (n, text) => {
+  let t = text;
+  if (n === 3 || n === 4) t = t.replaceAll("svcCount", "serviceCount");
+  if (n === 1) t = t.replace("    serviceCount = if(isNull(serviceCount), 0, else: serviceCount),\n", "");
+  return t;
+};
 for (const n of [1, 2, 3, 4, 5]) {
   const key = `BULK_L${n}_QUERY`;
   if (typeof now[key] !== "string" || typeof was[key] !== "string") { fail(`${key}: missing`); continue; }
-  if (now[key] !== was[key]) {
-    const a = now[key].split("\n"), b = was[key].split("\n");
+  if (n === 5) continue;
+  const expected = normalizeBaseline(n, was[key]);
+  if (now[key] !== expected) {
+    const a = now[key].split("\n"), b = expected.split("\n");
     let i = 0;
     while (i < Math.max(a.length, b.length) && a[i] === b[i]) i++;
     fail(`${key} differs from ${BASELINE} at line ${i + 1}:\n    now:      ${a[i] ?? "(end)"}\n    baseline: ${b[i] ?? "(end)"}`);
   }
+}
+if (now.bulkQueryForLevel("L1") !== now.BULK_L1_QUERY) fail("BULK_L1_QUERY is not bulkQueryForLevel(L1)");
+{
+  const l5 = now.BULK_L5_QUERY;
+  if (!l5.includes("| fieldsAdd l5Score =") || !l5.includes("| fields appId, l5Score")) fail("BULK_L5_QUERY is missing its score or its fields line");
+  if (l5.includes("| append [\n    fetch")) fail("BULK_L5_QUERY should not append other data; only the catalog rows");
 }
 
 // 3. The model is well formed. (Done before 2, which relies on it.)
@@ -72,6 +91,21 @@ if (model.assignments.length !== signals.length) fail("the built-in model must a
 for (const a of model.assignments) {
   if (!ids.includes(a.signal)) fail(`assignment of unknown signal ${a.signal}`);
   if (!levelIds.includes(a.level)) fail(`signal ${a.signal} is assigned to unknown level ${a.level}`);
+}
+
+const unsupplied = now.unsuppliedColumns();
+if (unsupplied.length) fail(`signals read columns no data block or derived column supplies: ${unsupplied.join(", ")}`);
+// Moving a signal moves its data: a level holding only one signal queries only what that signal reads.
+{
+  const dataLookups = (q) => (q.split('load "/lookups/dtsrepoweredapp/inactive_apps"')[1] ?? "").split("| lookup [").length - 1;
+  const one = now.parseModelRows([{ signal_id: "slos_created", level_order: "1", level_name: "Only" }]).model;
+  const q = now.bulkQueryForLevel("L1", one);
+  if (!q.includes("sloCount") || /hostCount|dashboardCount|guardianCount|logCount|total7d/.test(q) || dataLookups(q) !== 1) fail("a level holding only slos_created must query the SLO data and nothing else");
+  const fixedOnly = now.parseModelRows([{ signal_id: "predictive_forecasting", level_order: "1", level_name: "Only" }]).model;
+  if (dataLookups(now.bulkQueryForLevel("L1", fixedOnly)) !== 0) fail("a level holding only a fixed signal must not query any data");
+  const k8s = now.parseModelRows([{ signal_id: "kubernetes", level_order: "1", level_name: "Only" }]).model;
+  const qk = now.bulkQueryForLevel("L1", k8s);
+  if (!qk.includes("| fieldsAdd k8sHealthy =") || !qk.includes("k8sScopedLogs")) fail("the kubernetes signal must pull in its derived k8sHealthy column and the data it reads");
 }
 
 // 2. Every other copy of a level maximum or of the grading rule.
@@ -148,4 +182,4 @@ if (failures.length) {
   console.error(`Maturity model check FAILED (${failures.length}):\n- ${failures.join("\n- ")}`);
   process.exit(1);
 }
-console.log(`Maturity model check passed: BULK_L1..L5 identical to ${BASELINE}; ${model.levels.length} levels, ${signals.length} signals; table format round-trips and rejects bad tables; maxima ${levelIds.map((id) => `${id}=${now.levelMax(id)}`).join(" ")}; grade threshold ${model.grading.threshold}.`);
+console.log(`Maturity model check passed: BULK_L1..L4 identical to ${BASELINE} (two documented renames), L5 rebased; ${model.levels.length} levels, ${signals.length} signals; table format round-trips and rejects bad tables; maxima ${levelIds.map((id) => `${id}=${now.levelMax(id)}`).join(" ")}; grade threshold ${model.grading.threshold}.`);
