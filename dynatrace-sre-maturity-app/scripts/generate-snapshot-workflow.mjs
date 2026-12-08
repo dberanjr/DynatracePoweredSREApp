@@ -18,6 +18,7 @@
 //          table and column mapping from there.
 
 import { readFileSync, writeFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import YAML from "yaml";
@@ -50,23 +51,29 @@ const fill = (script, vars) => {
   return out;
 };
 
+// The maturity model code, for a workflow that has to assemble its queries at run time (the daily snapshot, whose levels come from
+// the customer's maturity_model table). It is ui/app/queries/maturityQueries.ts itself, with its types stripped and its settings
+// fixed to the placeholders above, so the workflow and the app build their queries with one and the same code.
+const MODEL_CODE_EXPORTS = ["DEFAULT_MODEL", "MATURITY_MODEL_QUERY", "bulkQueryForLevel", "levelMax", "modelFingerprint", "parseModelRows"];
+function embeddedModelCode() {
+  let js = stripTypeScriptTypes(readFileSync(join(root, "ui/app/queries/maturityQueries.ts"), "utf8"));
+  js = js.replace(/^export (?=const |function |let )/gm, "");
+  const configLine = /^const SRE_CONFIG = [^\n]*\n/m;
+  if (!configLine.test(js)) throw new Error("maturityQueries.ts: could not find the SRE_CONFIG line to replace");
+  js = js.replace(configLine, () => `const SRE_CONFIG = ${JSON.stringify(sreConfig)};\n`);
+  if (/^(export|import) /m.test(js)) throw new Error("maturityQueries.ts: an export or import is left after stripping");
+  for (const name of MODEL_CODE_EXPORTS) if (!new RegExp(`\\b(const|function) ${name}\\b`).test(js)) throw new Error(`maturityQueries.ts: ${name} not found`);
+  return `const MQ = (() => {\n${js}\nreturn { ${MODEL_CODE_EXPORTS.join(", ")} };\n})();`;
+}
+
 const TARGETS = [
   {
     name: "daily snapshot",
     yaml: "workflows/sre-maturity-daily-snapshot.workflow-template.yaml",
     template: "scripts/workflow-scripts/sre-maturity-daily-snapshot.script.template.js",
     placeholder: "__QUERIES__",
-    // The leaderboard's five bulk queries, embedded as the snapshot's scoring queries.
-    fill: () =>
-      "const QUERIES = {\n" +
-      [1, 2, 3, 4, 5]
-        .map((n) => {
-          const query = q[`BULK_L${n}_QUERY`];
-          if (typeof query !== "string" || !query) throw new Error(`BULK_L${n}_QUERY missing from maturityQueries.ts`);
-          return `  l${n}: ${toTemplateLiteral(query)},`;
-        })
-        .join("\n") +
-      "\n};",
+    // The maturity model code: the snapshot builds one bulk query per level of the customer's model at run time.
+    fill: () => embeddedModelCode(),
     vars: () => ({ __SNAPSHOT_BUCKET__: core.SNAPSHOT_BUCKET }),
   },
   {

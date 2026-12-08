@@ -203,15 +203,47 @@ else {
   if (now.scoreExpression("L3", custom.model).trim() !== "0") fail("a level holding only a fixed-0 signal must score the constant 0");
 }
 
-const snap = readFileSync(join(root, "scripts/workflow-scripts/sre-maturity-daily-snapshot.script.template.js"), "utf8");
-const snapMax = snap.match(/const LEVEL_MAX = \{([^}]*)\}/);
-if (!snapMax) fail("LEVEL_MAX not found in the snapshot script");
-else for (const id of levelIds) {
-  const m = snapMax[1].match(new RegExp(`${id.toLowerCase()}\\s*:\\s*(\\d+)`));
-  if (!m || Number(m[1]) !== now.levelMax(id)) fail(`snapshot LEVEL_MAX ${id.toLowerCase()} = ${m?.[1]}, model says ${now.levelMax(id)}`);
+// 5. The daily snapshot builds its queries from the model, with this module's own code. It must not keep its own copy of the
+//    level maxima or of the grading threshold, and the code it embeds must build exactly the queries the app builds.
+const snapTemplate = readFileSync(join(root, "scripts/workflow-scripts/sre-maturity-daily-snapshot.script.template.js"), "utf8");
+if (/const LEVEL_MAX\b|const THRESHOLD\b|const QUERIES\b/.test(snapTemplate)) fail("the snapshot template must take level maxima, grading and queries from the maturity model, not keep its own");
+if (!snapTemplate.includes("MQ.bulkQueryForLevel") || !snapTemplate.includes("model.grading.threshold")) fail("the snapshot template must build its queries and its grade from the maturity model");
+{
+  const YAML = (await import("yaml")).default;
+  const doc = YAML.parse(readFileSync(join(root, "workflows/sre-maturity-daily-snapshot.workflow-template.yaml"), "utf8"));
+  const findScript = (o) => {
+    if (o && typeof o === "object") {
+      if (typeof o.script === "string") return o.script;
+      for (const v of Object.values(o)) { const r = findScript(v); if (r) return r; }
+    }
+    return null;
+  };
+  const script = findScript(doc);
+  const start = script ? script.indexOf("const MQ = (() => {") : -1;
+  const end = script ? script.indexOf("\n})();", start) : -1;
+  if (start < 0 || end < 0) fail("the snapshot workflow does not embed the maturity model code");
+  else {
+    const MQ = new Function(`${script.slice(start, end + 6)}\nreturn MQ;`)();
+    const tables = {
+      "built-in": [],
+      reordered: [...now.SIGNALS.filter((x) => x.defaultLevel === "L2").map((x) => ({ signal_id: x.id, level_order: "1", level_name: "A" })), ...now.SIGNALS.filter((x) => x.defaultLevel === "L1").map((x) => ({ signal_id: x.id, level_order: "2", level_name: "B" }))],
+      mixed: ["oneagent_deployed", "slos_created", "cicd_integration", "slo_burn_rate_alerting", "incident_auto_enrichment", "kubernetes"].map((id) => ({ signal_id: id, level_order: "1", level_name: "Mixed" })),
+      weighted: [{ signal_id: "oneagent_deployed", level_order: "5", level_name: "Base", weight: "3" }, { signal_id: "runbooks_linked", level_order: "9", level_name: "Docs" }, { signal_id: "predictive_forecasting", level_order: "9", level_name: "Docs" }],
+    };
+    for (const [name, rows] of Object.entries(tables)) {
+      const a = now.parseModelRows(rows), b = MQ.parseModelRows(rows);
+      if (a.errors.join() !== b.errors.join() || a.custom !== b.custom) { fail(`snapshot code parses the "${name}" table differently: ${b.errors.join("; ")}`); continue; }
+      if (now.modelFingerprint(a.model) !== MQ.modelFingerprint(b.model)) fail(`snapshot code fingerprints the "${name}" model differently`);
+      for (const lv of a.model.levels) {
+        if (now.levelMax(lv.id, a.model) !== MQ.levelMax(lv.id, b.model)) fail(`snapshot code gives a different maximum for ${lv.id} of the "${name}" model`);
+        if (now.bulkQueryForLevel(lv.id, a.model) !== MQ.bulkQueryForLevel(lv.id, b.model)) fail(`snapshot code builds a different query for ${lv.id} of the "${name}" model`);
+      }
+    }
+    if (MQ.modelFingerprint(MQ.DEFAULT_MODEL) !== "built-in") fail("the built-in model must fingerprint as built-in");
+    if (now.modelFingerprint(now.parseModelRows(tables.reordered).model) === "built-in") fail("a changed model must not fingerprint as built-in");
+    if (now.modelFingerprint(now.parseModelRows(now.defaultModelRows()).model) !== "built-in") fail("a table that spells out the built-in model must fingerprint as built-in");
+  }
 }
-const thr = snap.match(/const THRESHOLD = ([0-9.]+)/);
-if (!thr || Number(thr[1]) !== model.grading.threshold) fail(`snapshot grade threshold is ${thr?.[1]}, model says ${model.grading.threshold}`);
 
 if (failures.length) {
   console.error(`Maturity model check FAILED (${failures.length}):\n- ${failures.join("\n- ")}`);

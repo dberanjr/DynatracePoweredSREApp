@@ -259,6 +259,23 @@ saying so. Until the table exists the workflows stop with "Cannot read /lookups/
 
 Settings other than these (the lookup tables' names and columns, the Application ID alias `appId`) are fixed.
 
+### 5.1 Map the signals to the customer's maturity levels (optional, do it with the customer)
+
+Open **Settings > Maturity model**. The app scores 30 signals; the built-in model puts them into five levels (Full Observability,
+Measured Reliability, AI-Assisted Operations, Proactive Reliability, Autonomous Reliability). Many customers have their own levels.
+Work through the board with them: name the levels, then drag each signal onto the level it belongs to, or onto **Not scored** if it does
+not apply. A signal sits in one level only; a level can hold any number of signals, and each signal can be worth 1 to 5 points.
+Up to 7 levels (each level is one query when the leaderboard loads).
+
+- It is saved to **`/lookups/dtsrepoweredapp/maturity_model`** (one row per scored signal; the previous copy is kept in `maturity_model_backup`).
+  Saving needs `storage:files:write`. **Go back to the built-in model** writes a placeholder row; with no rows the built-in model applies.
+- The leaderboard and the **daily snapshot** both read it. A faulty table is ignored (the built-in model is used) and the leaderboard and the
+  snapshot log say what is wrong. The scorecards, trend chart and Definitions tab still show the built-in five levels.
+- Every snapshot event records `modelId` (`built-in` or `custom-<hash>`) and `levelNames`. **Changing the model changes the scale of the
+  scores** (`totalMax`, `pct`, and the number of `l<n>Score` fields), so history recorded before the change is not comparable with what
+  follows. Decide the model before the first snapshots you want to keep, and note the date of any later change.
+- The workflows must be deployed from the same version of the app: the snapshot workflow carries the assembly code.
+
 ## 6. Create the snapshot bucket, then deploy the workflows
 
 ### 6.1 Snapshot bucket (once per tenant, needs an administrator)

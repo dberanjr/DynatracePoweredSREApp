@@ -544,6 +544,16 @@ export const levelSignals = (levelId: string, model: MaturityModel = DEFAULT_MOD
   return SIGNALS.filter((s) => byId.has(s.id)).map((s) => ({ signal: s, weight: byId.get(s.id) as number }));
 };
 
+// A short, stable name for a model's content, recorded on every snapshot event so history can be read against the model that
+// scored it. "built-in" for the built-in model (also when a table spells out exactly the same rows), else "custom-<hash>".
+export const modelFingerprint = (model: MaturityModel): string => {
+  const text = JSON.stringify(defaultModelRows(model));
+  if (text === JSON.stringify(defaultModelRows(DEFAULT_MODEL))) return "built-in";
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return "custom-" + h.toString(16).padStart(8, "0");
+};
+
 // The most a level can score: the weights of its signals. (`client` signals count: the app adds that point.)
 export const levelMax = (levelId: string, model: MaturityModel = DEFAULT_MODEL): number =>
   levelSignals(levelId, model).reduce((sum, x) => sum + x.weight, 0);
