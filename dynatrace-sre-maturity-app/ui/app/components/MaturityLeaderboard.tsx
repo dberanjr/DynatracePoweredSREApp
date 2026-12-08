@@ -5,7 +5,8 @@ import { ProgressCircle } from "@dynatrace/strato-components-preview/content";
 import { useDql, useAppFunction } from "../hooks/useDql";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
 import { COMPANY_NAME } from "../settings/appSettings";
-import { BULK_L1_QUERY, BULK_L2_QUERY, BULK_L3_QUERY, BULK_L4_QUERY, BULK_L5_QUERY } from "../queries/maturityQueries";
+import { bulkQueryForLevel, levelMax, levelSignals, MAX_LEVELS, type MaturityModel } from "../queries/maturityQueries";
+import { useMaturityModel } from "../hooks/useMaturityModel";
 
 
 
@@ -27,22 +28,44 @@ const CMDB_FALLBACK_QUERY = `fetch bizevents, from:now()-48h
 | dedup appId
 | fields appId, ciname, tier, app_owner_name`;
 
-// ── Pillar config (must match scorecard max values) ──
-const pillarDefs = [
-  { key: "l1", label: "Observe", color: "#3BACF0", max: 7 },
-  { key: "l2", label: "Measure", color: "#1966FF", max: 6 },
-  { key: "l3", label: "AI Ops", color: "#5E28E5", max: 7 },
-  { key: "l4", label: "Proactive", color: "#8D1CDC", max: 5 },
-  { key: "l5", label: "Auto", color: "#49C2B3", max: 5 },
+// ── Pillars: one per level of the maturity model ──
+// The built-in model keeps the short labels and colours this page has always used. A customer's model shows its own level
+// names and colours.
+const LEGACY_PILLARS = [
+  { label: "Observe", color: "#3BACF0" },
+  { label: "Measure", color: "#1966FF" },
+  { label: "AI Ops", color: "#5E28E5" },
+  { label: "Proactive", color: "#8D1CDC" },
+  { label: "Auto", color: "#49C2B3" },
 ];
-const TOTAL_MAX = pillarDefs.reduce((s, p) => s + p.max, 0); // 28
+// The overall level of an application or of the enterprise, from its overall percentage. Built-in model: the thresholds and
+// names this page has always used. A customer's model: the levels share 0-100% evenly.
+const LEGACY_LEVELS = [
+  { from: 0, label: "Observe", big: "Observability", color: "#3BACF0" },
+  { from: 30, label: "Measured", big: "Measured", color: "#1966FF" },
+  { from: 50, label: "AI-Assisted", big: "AI-Assisted", color: "#5E28E5" },
+  { from: 65, label: "Proactive", big: "Proactive", color: "#8D1CDC" },
+  { from: 80, label: "Autonomous", big: "Autonomous", color: "#49C2B3" },
+];
+
+interface Pillar { key: string; label: string; color: string; max: number }
+
+function pillarsFor(model: MaturityModel, custom: boolean): Pillar[] {
+  return model.levels.map((lv, i) => ({
+    key: lv.id,
+    label: custom ? lv.name : (LEGACY_PILLARS[i]?.label ?? lv.name),
+    color: custom ? lv.color : (LEGACY_PILLARS[i]?.color ?? lv.color),
+    max: levelMax(lv.id, model),
+  }));
+}
 
 interface AppScore {
   appId: string;
   name: string;
   tier: string;
   owner: string;
-  l1: number; l2: number; l3: number; l4: number; l5: number;
+  /** Score per level, in the order of the model's levels. */
+  levelScores: number[];
   total: number;
   pct: number;
 }
@@ -97,12 +120,18 @@ function getGradeColor(pct: number): string {
   return "#dc3545";
 }
 
-function getMaturityLevel(pct: number): { level: string; label: string; color: string } {
-  if (pct >= 80) return { level: "L5", label: "Autonomous", color: "#49C2B3" };
-  if (pct >= 65) return { level: "L4", label: "Proactive", color: "#8D1CDC" };
-  if (pct >= 50) return { level: "L3", label: "AI-Assisted", color: "#5E28E5" };
-  if (pct >= 30) return { level: "L2", label: "Measured", color: "#1966FF" };
-  return { level: "L1", label: "Observe", color: "#3BACF0" };
+function getMaturityLevel(pct: number, model: MaturityModel, custom: boolean): { level: string; label: string; big: string; color: string } {
+  const n = model.levels.length;
+  const legacy = !custom && n === LEGACY_LEVELS.length;
+  let idx = 0;
+  for (let i = 0; i < n; i++) {
+    const from = legacy ? LEGACY_LEVELS[i].from : (i * 100) / n;
+    if (pct >= from) idx = i;
+  }
+  const lv = model.levels[idx];
+  return legacy
+    ? { level: lv.id, label: LEGACY_LEVELS[idx].label, big: LEGACY_LEVELS[idx].big, color: LEGACY_LEVELS[idx].color }
+    : { level: lv.id, label: lv.name, big: lv.name, color: lv.color };
 }
 
 function getRankDisplay(i: number): string {
@@ -138,15 +167,26 @@ export interface TierMaturityData {
 }
 
 export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMaturityData[], enterprisePct: number) => void }) => {
-  const { data: l1Data, isLoading: l1L } = useDqlWithCache({ query: BULK_L1_QUERY });
-  const { data: l2Data, isLoading: l2L } = useDqlWithCache({ query: BULK_L2_QUERY });
-  const { data: l3Data, isLoading: l3L } = useDqlWithCache({ query: BULK_L3_QUERY });
+  const { model, custom, errors: modelErrors, isLoading: modelL } = useMaturityModel();
+  const pillars = useMemo(() => pillarsFor(model, custom), [model, custom]);
+  const totalMax = useMemo(() => pillars.reduce((sum, p) => sum + p.max, 0), [pillars]);
+  const NONE = "data record(skip = true) | limit 0";
+  // One bulk query per level of the model (the most levels is MAX_LEVELS; unused slots run nothing). Nothing runs until the
+  // model has been read, so a customer's levels are never first scored with the built-in ones.
+  const levelQuery = (i: number): string => (!modelL && i < model.levels.length ? bulkQueryForLevel(model.levels[i].id, model) : NONE);
+  const levelQueries = Array.from({ length: MAX_LEVELS }, (_, i) => levelQuery(i));
+  const r0 = useDqlWithCache({ query: levelQueries[0] });
+  const r1 = useDqlWithCache({ query: levelQueries[1] });
+  const r2 = useDqlWithCache({ query: levelQueries[2] });
+  const r3 = useDqlWithCache({ query: levelQueries[3] });
+  const r4 = useDqlWithCache({ query: levelQueries[4] });
+  const r5 = useDqlWithCache({ query: levelQueries[5] });
+  const r6 = useDqlWithCache({ query: levelQueries[6] });
+  const levelResults = [r0, r1, r2, r3, r4, r5, r6];
   const { data: runbookCountsData, isLoading: runbookCountsL } = useAppFunction<{ counts?: Record<string, number> }>(
     { name: "getAllRunbookCounts", data: {} },
     { autoFetch: true, autoFetchOnUpdate: true }
   );
-  const { data: l4Data, isLoading: l4L } = useDqlWithCache({ query: BULK_L4_QUERY });
-  const { data: l5Data, isLoading: l5L } = useDqlWithCache({ query: BULK_L5_QUERY });
   const { data: cmdbLookupData, isLoading: cmdbLookupL, error: cmdbLookupErr } = useDql({ query: CMDB_LOOKUP_QUERY });
   const { data: cmdbFallbackData, isLoading: cmdbFallbackL } = useDql({
     query: cmdbLookupErr ? CMDB_FALLBACK_QUERY : "data record(skip = true) | limit 0",
@@ -155,31 +195,30 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
   const cmdbData = cmdbLookupErr ? cmdbFallbackData : cmdbLookupData;
   const cmdbL = cmdbLookupErr ? cmdbFallbackL : cmdbLookupL;
 
-  const loading = l1L || l2L || l3L || l4L || l5L || cmdbL || runbookCountsL;
+  const loading = modelL || levelResults.slice(0, model.levels.length).some((r) => r.isLoading) || cmdbL || runbookCountsL;
 
   const { scores, tierMaturity, enterprisePct } = useMemo(() => {
+    const l1Data = levelResults[0].data;
     if (!l1Data?.records) return { scores: [], tierMaturity: [], enterprisePct: 0 };
 
-    // Build lookup maps
+    // Build lookup maps, one per level
     const makeMap = (records: Record<string, unknown>[] | undefined, scoreKey: string) => {
       const m = new Map<string, number>();
       (records || []).forEach((r) => m.set(String(r[APP_ID_FIELD]), Number(r[scoreKey] || 0)));
       return m;
     };
-    const l1Map = makeMap(l1Data.records as Record<string, unknown>[], "l1Score");
-    const l2Map = makeMap(l2Data?.records as Record<string, unknown>[] | undefined, "l2Score");
-    const l3Map = makeMap(l3Data?.records as Record<string, unknown>[] | undefined, "l3Score");
-    const l4Map = makeMap(l4Data?.records as Record<string, unknown>[] | undefined, "l4Score");
-    const l5Map = makeMap(l5Data?.records as Record<string, unknown>[] | undefined, "l5Score");
+    const levelMaps = model.levels.map((lv, i) =>
+      makeMap(levelResults[i].data?.records as Record<string, unknown>[] | undefined, `l${lv.id.slice(1)}Score`));
 
-    // Runbooks Linked can't be computed in BULK_L3_QUERY (Documents API has no
-    // DQL equivalent), so it's never counted in the DQL-side l3Score above —
-    // merge the live bulk count in here instead of double-counting.
+    // Runbooks Linked can't be computed in the bulk DQL (the Documents API has no DQL equivalent), so the level that
+    // holds it never counts it in its DQL score: merge the live bulk count in here instead of double-counting.
     const runbookCounts = runbookCountsData?.counts ?? {};
-    Array.from(l3Map.keys()).forEach((appId) => {
-      if ((runbookCounts[appId] ?? 0) > 0) {
-        l3Map.set(appId, (l3Map.get(appId) ?? 0) + 1);
-      }
+    model.levels.forEach((lv, i) => {
+      const weight = levelSignals(lv.id, model).filter((x) => x.signal.pass.kind === "client").reduce((sum, x) => sum + x.weight, 0);
+      if (weight === 0) return;
+      Array.from(levelMaps[i].keys()).forEach((appId) => {
+        if ((runbookCounts[appId] ?? 0) > 0) levelMaps[i].set(appId, (levelMaps[i].get(appId) ?? 0) + weight);
+      });
     });
 
     const cmdbMap = new Map<string, Record<string, unknown>>();
@@ -187,21 +226,18 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
       cmdbMap.set(String(r.appId), r);
     });
 
-    // All unique appIds from L1
-    const allApps: AppScore[] = Array.from(l1Map.entries()).map(([appId, l1]) => {
-      const l2 = l2Map.get(appId) || 0;
-      const l3 = l3Map.get(appId) || 0;
-      const l4 = l4Map.get(appId) || 0;
-      const l5 = l5Map.get(appId) || 0;
-      const total = l1 + l2 + l3 + l4 + l5;
-      const pct = Math.round((total / TOTAL_MAX) * 100);
+    // All unique appIds from the first level
+    const allApps: AppScore[] = Array.from(levelMaps[0].keys()).map((appId) => {
+      const levelScores = levelMaps.map((m) => m.get(appId) || 0);
+      const total = levelScores.reduce((sum, v) => sum + v, 0);
+      const pct = totalMax > 0 ? Math.round((total / totalMax) * 100) : 0;
       const cmdb = cmdbMap.get(appId);
       return {
         appId,
         name: String(cmdb?.ciname || ""),
         tier: String(cmdb?.tier || ""),
         owner: String(cmdb?.app_owner_name || ""),
-        l1, l2, l3, l4, l5, total, pct,
+        levelScores, total, pct,
       };
     });
 
@@ -226,7 +262,8 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
 
     const top25 = allApps.sort((a, b) => b.pct - a.pct || b.total - a.total).slice(0, 25);
     return { scores: top25, tierMaturity, enterprisePct };
-  }, [l1Data, l2Data, l3Data, l4Data, l5Data, cmdbData, runbookCountsData]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- levelResults is rebuilt every render; its data objects are the real inputs
+  }, [r0.data, r1.data, r2.data, r3.data, r4.data, r5.data, r6.data, model, totalMax, cmdbData, runbookCountsData]);
 
   useEffect(() => {
     if (onTierData && tierMaturity.length > 0) {
@@ -244,10 +281,16 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
     );
   }
 
+  const modelNote = modelErrors.length > 0
+    ? `The maturity model table has a mistake, so the built-in levels are shown: ${modelErrors.slice(0, 3).join("; ")}${modelErrors.length > 3 ? ` (and ${modelErrors.length - 3} more)` : ""}`
+    : "";
   const eColor = getGradeColor(enterprisePct);
+  const enterpriseLevel = getMaturityLevel(enterprisePct, model, custom);
+  const gridColumns = `32px 2fr 1fr ${pillars.map(() => "1fr").join(" ")} 1.2fr`;
 
   return (
     <Flex flexDirection="column" gap={20}>
+      {modelNote && <Paragraph style={{ color: "#C93FDB", fontSize: 12 }}>{modelNote}</Paragraph>}
       {/* Enterprise Summary */}
       <div style={{ background: "linear-gradient(135deg, #1A2440 0%, #1A2440 100%)", borderRadius: 16,
         padding: "28px 32px", boxShadow: "0 4px 24px rgba(0,0,0,0.12)" }}>
@@ -261,13 +304,13 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
                 color: eColor,
                 textShadow: `0 0 30px ${eColor}40`,
               }}>
-                {enterprisePct >= 80 ? "L5" : enterprisePct >= 65 ? "L4" : enterprisePct >= 50 ? "L3" : enterprisePct >= 30 ? "L2" : "L1"}
+                {enterpriseLevel.level}
               </span>
               <span style={{
                 fontSize: 11, fontWeight: 700, letterSpacing: 0.5,
                 color: eColor, opacity: 0.8,
               }}>
-                {enterprisePct >= 80 ? "Autonomous" : enterprisePct >= 65 ? "Proactive" : enterprisePct >= 50 ? "AI-Assisted" : enterprisePct >= 30 ? "Measured" : "Observability"}
+                {enterpriseLevel.big}
               </span>
               <span style={{ fontSize: 8, color: "rgba(255,255,255,0.25)", marginTop: 2 }}>{CRITICAL_TIERS_NOTE}</span>
             </Flex>
@@ -312,7 +355,7 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
         {/* Column headers */}
         <div style={{
           display: "grid",
-          gridTemplateColumns: "32px 2fr 1fr 1fr 1fr 1fr 1fr 1fr 1.2fr",
+          gridTemplateColumns: gridColumns,
           padding: "8px 20px",
           borderBottom: "2px solid var(--sre-border)",
           gap: 6,
@@ -321,7 +364,7 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
           <span style={{ fontSize: 9, fontWeight: 700, color: "var(--sre-text-secondary)" }}>#</span>
           <span style={{ fontSize: 9, fontWeight: 700, color: "var(--sre-text-secondary)" }}>APPLICATION</span>
           <span style={{ fontSize: 9, fontWeight: 700, color: "var(--sre-text-secondary)", textAlign: "center" }}>LEVEL</span>
-          {pillarDefs.map((p) => (
+          {pillars.map((p) => (
             <span key={p.key} style={{ fontSize: 9, fontWeight: 800, color: p.color, textAlign: "center" }}>{p.label}</span>
           ))}
           <span style={{ fontSize: 9, fontWeight: 700, color: "var(--sre-text-secondary)", textAlign: "right" }}>OVERALL</span>
@@ -331,13 +374,13 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
         <div style={{ maxHeight: 750, overflowY: "auto" }}>
           {scores.map((app, i) => {
             const gc = getGradeColor(app.pct);
-            const ml = getMaturityLevel(app.pct);
+            const ml = getMaturityLevel(app.pct, model, custom);
             const isTop3 = i < 3;
 
             return (
               <div key={app.appId} style={{
                 display: "grid",
-                gridTemplateColumns: "32px 2fr 1fr 1fr 1fr 1fr 1fr 1fr 1.2fr",
+                gridTemplateColumns: gridColumns,
                 padding: "10px 20px",
                 gap: 6,
                 alignItems: "center",
@@ -374,8 +417,8 @@ export const MaturityLeaderboard = ({ onTierData }: { onTierData?: (data: TierMa
                 </div>
 
                 {/* Pillar mini rings */}
-                {pillarDefs.map((p) => (
-                  <MiniRing key={p.key} score={(app as any)[p.key]} max={p.max} color={p.color} />
+                {pillars.map((p, pi) => (
+                  <MiniRing key={p.key} score={app.levelScores[pi] ?? 0} max={p.max} color={p.color} />
                 ))}
 
                 {/* Overall */}
