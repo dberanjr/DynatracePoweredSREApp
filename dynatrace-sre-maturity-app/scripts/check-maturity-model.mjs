@@ -162,6 +162,30 @@ mustReject("too many levels", (r) => r.map((x, i) => ({ ...x, level_order: Strin
   if (cols !== "signal_id,level_order,level_name,level_color,weight") fail(`maturityModel lookup columns are ${cols}`);
   if (def.defaultPath !== now.MATURITY_MODEL_PATH) fail("maturityModel lookup path differs from MATURITY_MODEL_PATH");
 }
+// The editor's draft: it round-trips, and edits give the rows and the errors the editor shows.
+{
+  const d0 = now.draftFromModel(model);
+  if (JSON.stringify(now.draftToRows(d0)) !== JSON.stringify(now.defaultModelRows(model))) fail("a draft of the built-in model must give the built-in table rows");
+  if (now.draftErrors(d0).length) fail(`a draft of the built-in model has errors: ${now.draftErrors(d0).join("; ")}`);
+  // Move a signal to another level: it appears in the new level's rows, in library order, and nowhere else.
+  const d1 = structuredClone(d0); d1.assign.slos_created = "L1";
+  const r1 = now.draftToRows(d1);
+  if (r1.filter((r) => r.signal_id === "slos_created").length !== 1 || r1.find((r) => r.signal_id === "slos_created").level_order !== "1") fail("moving a signal in a draft must move its row");
+  const back = now.parseModelRows(r1);
+  if (back.errors.length || now.levelMax("L1", back.model) !== 8 || now.levelMax("L2", back.model) !== 5) fail("a draft with one signal moved must give maxima L1=8, L2=5");
+  // A level with no signals, an unnamed level, nothing scored, a signal left out.
+  const d2 = structuredClone(d0); d2.levels.push({ key: "new1", name: "Extra", color: "#123456" });
+  if (!now.draftErrors(d2).some((e) => e.includes("has no signals"))) fail("a level without signals must be an error");
+  const d3 = structuredClone(d0); d3.levels[0].name = "  ";
+  if (!now.draftErrors(d3).some((e) => e.includes("needs a name"))) fail("an unnamed level must be an error");
+  const d4 = structuredClone(d0); for (const k of Object.keys(d4.assign)) d4.assign[k] = "";
+  if (!now.draftErrors(d4).some((e) => e.includes("at least one signal"))) fail("scoring nothing must be an error");
+  const d5 = structuredClone(d0); d5.assign.ai_postmortem = ""; d5.levels[0].color = "red";
+  if (!now.draftErrors(d5).some((e) => e.includes("level_color"))) fail("a bad colour in a draft must be an error");
+  const d6 = structuredClone(d0); d6.assign.ai_postmortem = "";
+  const p6 = now.parseModelRows(now.draftToRows(d6));
+  if (p6.errors.length || p6.model.assignments.length !== 29) fail("a signal left out of the draft must not be scored");
+}
 // A real custom table: three levels, with a gap in the order, a weight and a missing colour.
 const custom = now.parseModelRows([
   { signal_id: "oneagent_deployed", level_order: "10", level_name: "Foundation", level_color: "", weight: "" },

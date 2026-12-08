@@ -628,6 +628,51 @@ export const parseModelRows = (rows: ModelRow[] | null | undefined, base: Maturi
   return { model: { levels, assignments, grading: base.grading }, errors: [], custom: true };
 };
 
+// ── Editing a model (Settings > Maturity model) ─────────────────────────────────────────────────────────────────────────
+// The editor works on a draft: the levels in order, and for every signal the level it sits in ("" = not scored).
+// These helpers turn a model into a draft and a draft into table rows, and say what is wrong with a draft.
+export interface DraftLevel { key: string; name: string; color: string }
+export interface ModelDraft {
+  levels: DraftLevel[];
+  /** signal id -> key of its level, "" when the signal is not scored */
+  assign: Record<string, string>;
+  weight: Record<string, number>;
+}
+
+export const draftFromModel = (model: MaturityModel): ModelDraft => {
+  const assign: Record<string, string> = {};
+  const weight: Record<string, number> = {};
+  for (const s of SIGNALS) { assign[s.id] = ""; weight[s.id] = 1; }
+  for (const a of model.assignments) { assign[a.signal] = a.level; weight[a.signal] = a.weight; }
+  return { levels: model.levels.map((l) => ({ key: l.id, name: l.name, color: l.color })), assign, weight };
+};
+
+/** The table rows of a draft: levels in order, signals in the library's order within a level. */
+export const draftToRows = (d: ModelDraft): Record<string, string>[] => {
+  const rows: Record<string, string>[] = [];
+  d.levels.forEach((lv, i) => {
+    for (const s of SIGNALS) {
+      if (d.assign[s.id] !== lv.key) continue;
+      rows.push({ signal_id: s.id, level_order: String(i + 1), level_name: lv.name.trim(), level_color: lv.color, weight: String(d.weight[s.id] ?? 1) });
+    }
+  });
+  return rows;
+};
+
+/** What stops a draft from being saved, in words for the person editing it. */
+export const draftErrors = (d: ModelDraft): string[] => {
+  const errors: string[] = [];
+  if (d.levels.length === 0) errors.push("Add at least one level.");
+  d.levels.forEach((lv, i) => {
+    if (!lv.name.trim()) errors.push(`Level ${i + 1} needs a name.`);
+    if (!Object.values(d.assign).includes(lv.key)) errors.push(`Level ${i + 1}${lv.name.trim() ? ` (${lv.name.trim()})` : ""} has no signals. Give it one or remove it.`);
+  });
+  const rows = draftToRows(d);
+  if (rows.length === 0) errors.push("Score at least one signal.");
+  else if (errors.length === 0) errors.push(...parseModelRows(rows).errors);
+  return errors;
+};
+
 // ── Bulk queries, assembled from the signals of each level ───────────────────────────────────────────────────────────
 // A level's bulk query is: one row per application (tagged services, plus every catalog application, minus the retired
 // and inactive ones), then one lookup per DATA BLOCK the level's signals need, null-filled, then the derived columns

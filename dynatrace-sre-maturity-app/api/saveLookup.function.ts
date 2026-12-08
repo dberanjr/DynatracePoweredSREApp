@@ -92,6 +92,21 @@ const TABLES: Record<string, TableDef> = {
     keyColumns: ['key'],
     maxValueLength: 4000,
   },
+  maturity_model: {
+    // The maturity model (Settings > Maturity model): one row per scored signal. Read by the app and the workflows;
+    // keep this path in sync with MATURITY_MODEL_PATH in ui/app/queries/maturityQueries.ts. The UI validates the rows
+    // against the signal library before it calls this; here only the shape is checked.
+    path: '/lookups/dtsrepoweredapp/maturity_model',
+    backupPath: '/lookups/dtsrepoweredapp/maturity_model_backup',
+    displayName: 'Maturity model (signals to levels)',
+    description: 'Which signals count toward which maturity level, and the level names. Edit it on the Maturity model tab of the Settings page of the SRE maturity app.',
+    lookupField: 'signal_id',
+    columns: ['signal_id', 'level_order', 'level_name', 'level_color', 'weight'],
+    required: ['signal_id', 'level_order', 'level_name'],
+    appIdColumn: '',
+    lowercase: [],
+    keyColumns: ['signal_id'],
+  },
   app_map: {
     // Read by the shared application ID resolver in ui/app/queries/maturityQueries.ts (APP_ID_MAP_PATH) -
     // keep this path in sync with that constant. Backend code cannot import from the UI.
