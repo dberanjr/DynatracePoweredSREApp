@@ -1573,22 +1573,40 @@ workflow:
             // not driven by the 5 MiB payload cap (at ~2,000 apps x ~400 bytes each, a
             // single batch is well under 1 MiB).
             const BATCH_SIZE = 500;
+            // A batch that fails is sent again after a short wait: a one-off gateway error ("Internal Network Error") once cost a whole
+            // batch of 500 applications for a day, and the script stamps events with the day it runs, so a lost batch cannot be filled in later.
+            // The same events (same ids) are sent each time.
+            const INGEST_ATTEMPTS = 4;
+            const INGEST_WAITS_MS = [2000, 5000, 10000];
             let batchesOk = 0;
+            let batchRetries = 0;
             const failedBatches = [];
             for (let i = 0; i < events.length; i += BATCH_SIZE) {
               const chunk = events.slice(i, i + BATCH_SIZE);
-              try {
-                await businessEventsClient.ingest({
-                  type: 'application/cloudevent-batch+json',
-                  body: chunk,
-                });
-                batchesOk++;
-              } catch (err) {
-                // A partially-invalid batch still ingests its valid events per
-                // businessEventsClient.ingest's documented behavior — log and
-                // continue so one bad record doesn't block the other apps.
-                failedBatches.push({ startIndex: i, size: chunk.length, error: String(err) });
+              let lastError = null;
+              for (let attempt = 1; attempt <= INGEST_ATTEMPTS; attempt++) {
+                try {
+                  // eslint-disable-next-line no-await-in-loop
+                  await businessEventsClient.ingest({
+                    type: 'application/cloudevent-batch+json',
+                    body: chunk,
+                  });
+                  lastError = null;
+                  batchesOk++;
+                  break;
+                } catch (err) {
+                  lastError = err;
+                  if (attempt < INGEST_ATTEMPTS) {
+                    batchRetries++;
+                    console.warn('Ingest of batch starting at ' + i + ' failed (attempt ' + attempt + ' of ' + INGEST_ATTEMPTS + '): ' + String(err) + '. Retrying.');
+                    // eslint-disable-next-line no-await-in-loop
+                    await new Promise((r) => setTimeout(r, INGEST_WAITS_MS[attempt - 1]));
+                  }
+                }
               }
+              // A partially-invalid batch still ingests its valid events per businessEventsClient.ingest's documented behavior;
+              // log and continue so one bad batch doesn't block the other apps.
+              if (lastError) failedBatches.push({ startIndex: i, size: chunk.length, error: String(lastError), attempts: INGEST_ATTEMPTS });
             }
 
             // Surface ingest failures: a task that returns normally is reported as SUCCESS even if nothing was written.
@@ -1620,6 +1638,7 @@ workflow:
               maturityModel: { id: modelId, levels: levelIds.length, custom: parsedModel.custom, errors: parsedModel.errors },
               batchesTotal: Math.ceil(events.length / BATCH_SIZE),
               batchesOk,
+              batchRetries,
               batchesFailed: failedBatches.length,
               failedBatches,
             };
