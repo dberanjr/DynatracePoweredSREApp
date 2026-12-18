@@ -148,16 +148,20 @@ function PillarCard({ pillar }: { pillar: typeof pillars[0] }) {
             </div>
           ))}
         </div>
-        <div style={{ marginTop: 14, padding: "10px 14px", borderRadius: 8, background: `${pillar.color}10`, borderLeft: `3px solid ${pillar.color}`, fontSize: 12, color: pillar.color, fontWeight: 600, lineHeight: 1.5 }}>
-          <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, opacity: 0.7, display: "block", marginBottom: 2 }}>DYNATRACE FEATURES</span>
-          {pillar.dynatrace}
-        </div>
+        {pillar.dynatrace && (
+          <div style={{ marginTop: 14, padding: "10px 14px", borderRadius: 8, background: `${pillar.color}10`, borderLeft: `3px solid ${pillar.color}`, fontSize: 12, color: pillar.color, fontWeight: 600, lineHeight: 1.5 }}>
+            <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, opacity: 0.7, display: "block", marginBottom: 2 }}>DYNATRACE FEATURES</span>
+            {pillar.dynatrace}
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
 // Enterprise badge — renders a hidden MaturityLeaderboard to get the exact same score
+import { levelForPct, useModelContext } from "../hooks/MaturityModelContext";
+import { levelSignals } from "../queries/maturityQueries";
 import { MaturityLeaderboard, TierMaturityData } from "../components/MaturityLeaderboard";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
 
@@ -291,9 +295,8 @@ function EnterpriseBadge() {
   }, []);
 
   const pct = enterprisePct ?? 0;
-  const level = pct >= 80 ? "L5" : pct >= 65 ? "L4" : pct >= 50 ? "L3" : pct >= 30 ? "L2" : "L1";
-  const label = pct >= 80 ? "Autonomous" : pct >= 65 ? "Proactive" : pct >= 50 ? "AI-Assisted" : pct >= 30 ? "Measured" : "Observability";
-  const color = pct >= 80 ? brand.accent1 : pct >= 65 ? "#8D1CDC" : pct >= 50 ? brand.accent4 : pct >= 30 ? brand.accent3 : brand.accent2;
+  const { model, custom } = useModelContext();
+  const { level, big: label, color } = levelForPct(pct, model, custom);
 
   return (
     <>
@@ -365,6 +368,21 @@ function EnterpriseBadge() {
 }
 
 export const LandingPage = () => {
+  // The levels this tenant scores with. The built-in model keeps the descriptions written for it; a customer's own levels are
+  // described by what they hold.
+  const { levels, model, custom } = useModelContext();
+  const shownPillars: typeof pillars = custom
+    ? levels.map((info) => ({
+        level: info.id,
+        title: info.title,
+        color: info.color,
+        icon: "\u25c6",
+        goal: info.outcome,
+        checks: levelSignals(info.id, model).map((x) => x.signal.name),
+        dynatrace: "",
+      }))
+    : pillars;
+  const levelCount = levels.length === 5 ? "five" : String(levels.length);
   return (
     <Flex flexDirection="column" gap={0}>
       {/* Hero — Dynatrace branded dark */}
@@ -395,7 +413,7 @@ export const LandingPage = () => {
             </h1>
             <p style={{ fontSize: 17, color: "var(--sre-text-secondary, #6F747F)", lineHeight: 1.7, margin: "0 0 36px" }}>
               Enable predictable digital reliability at enterprise scale. This application measures, tracks, and
-              visualizes SRE maturity across five levels — from foundational observability to autonomous
+              visualizes SRE maturity across {levelCount} levels — from foundational observability to autonomous
               reliability — powered by Dynatrace intelligence.
             </p>
 
@@ -517,9 +535,9 @@ export const LandingPage = () => {
 
       {/* Maturity levels */}
       <div style={{ padding: "40px 48px", background: "var(--sre-bg-secondary, #EBEBEB)" }}>
-        <div style={{ fontSize: 24, fontWeight: 900, color: "var(--sre-text-primary, #1A2440)", marginBottom: 8 }}>The Five Levels of SRE Maturity</div>
+        <div style={{ fontSize: 24, fontWeight: 900, color: "var(--sre-text-primary, #1A2440)", marginBottom: 8 }}>{custom ? "Your Levels of SRE Maturity" : "The Five Levels of SRE Maturity"}</div>
         <div style={{ fontSize: 14, color: "var(--sre-text-secondary, #6F747F)", marginBottom: 28, lineHeight: 1.6 }}>
-          Each application is assessed against these five maturity levels. Passing checks are computed
+          Each application is assessed against these {levelCount} maturity levels. Passing checks are computed
           automatically from Dynatrace telemetry and CMDB data.
         </div>
 
@@ -529,7 +547,7 @@ export const LandingPage = () => {
           borderRadius: 12, overflow: "hidden",
           boxShadow: "0 2px 12px var(--sre-card-shadow)",
         }}>
-          {pillars.map((p, i) => (
+          {shownPillars.map((p, i) => (
             <div key={p.level} style={{
               flex: 1, textAlign: "center", padding: "20px 8px",
               background: `linear-gradient(180deg, ${p.color}, ${p.color}dd)`,
@@ -544,7 +562,7 @@ export const LandingPage = () => {
 
         {/* Detailed pillar cards */}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-          {pillars.map((p) => (
+          {shownPillars.map((p) => (
             <PillarCard key={p.level} pillar={p} />
           ))}
         </div>

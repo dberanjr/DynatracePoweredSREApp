@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { functions } from "@dynatrace-sdk/app-utils";
 import { useDql } from "../hooks/useDql";
 import { useDemoMode } from "../demo/demoMode";
@@ -39,39 +40,8 @@ import {
   type TierRule,
   type LookupTableDef,
 } from "../settings/lookupDefs";
-
-const muted = "var(--sre-text-secondary, #6F747F)";
-
-const inputStyle: React.CSSProperties = {
-  width: "100%",
-  padding: "7px 10px",
-  fontSize: 13,
-  borderRadius: 6,
-  border: "1px solid rgba(128,128,128,0.4)",
-  background: "var(--sre-surface, transparent)",
-  color: "inherit",
-  fontFamily: "monospace",
-  boxSizing: "border-box",
-};
-
-const buttonStyle = (primary: boolean, disabled = false): React.CSSProperties => ({
-  padding: "8px 16px",
-  borderRadius: 6,
-  fontSize: 13,
-  fontWeight: 600,
-  cursor: disabled ? "not-allowed" : "pointer",
-  opacity: disabled ? 0.5 : 1,
-  border: primary ? "none" : "1px solid rgba(128,128,128,0.4)",
-  background: primary ? "#1414D3" : "transparent",
-  color: primary ? "#fff" : "inherit",
-});
-
-const cardStyle: React.CSSProperties = {
-  border: "1px solid var(--sre-border, rgba(128,128,128,0.25))",
-  borderRadius: 10,
-  padding: 16,
-  marginBottom: 16,
-};
+import { muted, inputStyle, buttonStyle, cardStyle } from "./settingsStyles";
+import { MaturityModelSettings } from "./MaturityModelSettings";
 
 const ErrorText = ({ msg }: { msg: string | null }) =>
   msg ? <div style={{ fontSize: 12, color: "#C4233B", marginTop: 3 }}>{msg}</div> : null;
@@ -424,7 +394,7 @@ const SourceEditor = ({
   );
 };
 
-export const SettingsPage = () => {
+const GeneralSettings = () => {
   const [tagKeysText, setTagKeysText] = useState(APP_ID_TAG_KEYS.join(", "));
   const [logAttrText, setLogAttrText] = useState(LOG_ATTR_NAMES.join(", "));
   const [label, setLabel] = useState(APP_ID_LABEL);
@@ -694,6 +664,39 @@ export const SettingsPage = () => {
         Queries are built when the app loads, so saving reloads the page. After changing the tag keys or the application data, run the
         "Build /lookups/dtsrepoweredapp/cmdb" workflow to rebuild the catalog; the other workflows read these settings each time they run.
       </p>
+    </div>
+  );
+};
+
+// ── The Settings page: one tab per area ──
+const TABS = [
+  { id: "general", label: "General" },
+  { id: "maturity-model", label: "Maturity model" },
+] as const;
+
+export const SettingsPage = () => {
+  const [params, setParams] = useSearchParams();
+  const tab = TABS.find((t) => t.id === params.get("tab"))?.id ?? "general";
+  return (
+    <div>
+      <div role="tablist" aria-label="Settings" style={{ display: "flex", gap: 4, padding: "16px 24px 0", borderBottom: "1px solid var(--sre-border, rgba(128,128,128,0.25))" }}>
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            aria-selected={tab === t.id}
+            onClick={() => setParams(t.id === "general" ? {} : { tab: t.id })}
+            style={{
+              padding: "8px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", background: "transparent", color: "inherit",
+              border: "none", borderBottom: tab === t.id ? "3px solid #1414D3" : "3px solid transparent", marginBottom: -1,
+              opacity: tab === t.id ? 1 : 0.65,
+            }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {tab === "general" ? <GeneralSettings /> : <MaturityModelSettings />}
     </div>
   );
 };

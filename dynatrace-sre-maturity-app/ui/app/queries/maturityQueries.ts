@@ -457,20 +457,295 @@ export const excludeInactiveApps = (): string => `| lookup [
 | filter isNull(inactiveRow)
 | fieldsRemove inactiveRow`;
 
-// ── Bulk L1 query: per-app observability signals (matches scorecard L1 logic) ──
-// Checks: hosts, services, logs, smartscape(=services), k8s, cloud, rum/synthetics → 7 max
-// FIXED (2026-08-29): Cloud was entirely missing (no smartscapeNodes lookup at all)
-// and RUM/Synthetics was a hardcoded +0 — both real, computable signals that this
-// query simply never fetched, so the leaderboard undercounted L1 for every app.
-// Mirrors l1Query in ScorecardsPage.tsx; keep the two in sync.
-export const BULK_L1_QUERY = `fetch dt.entity.service
-${appIdFromEntityTags()}
-${expandAppId()}
-| filter stringLength(${APP_ID}) <= ${ID_MAX}
-| summarize serviceCount = count(), by:{${APP_ID}}
-${catalogRowsAppend("serviceCount")}
-${excludeInactiveApps()}
-| lookup [
+// ── The maturity model, as data ──────────────────────────────────────────────────────────────────────────────────────
+// The model has two parts. The SIGNALS are a fixed library: each one is a check the app can compute, with the rule for
+// when it passes. The MODEL is the customer's choice: how many levels, what they are called, and which signals sit in
+// which level. The built-in model puts the 30 signals the app has always scored into five levels. A customer changes it
+// with a lookup table (/lookups/dtsrepoweredapp/maturity_model, one row per signal); with no table the built-in model applies.
+//
+// scripts/check-maturity-model.mjs proves the built-in model scores exactly as the hand-written formulas did: it builds
+// BULK_L1..L5 from this model and compares them, character for character, with the queries of the last release that scored
+// from hand-written formulas (commit 1dac2f9). It also proves the table format round-trips the built-in model and rejects bad tables.
+//
+// How a signal passes (`pass`):
+//   expr   a DQL boolean over the columns the level's bulk query computes (hostCount, sloCount, ...). Scores `weight`.
+//   fixed  a constant that is part of the score today: 1 for the Cloud signal, 0 for the signals no data exists for yet
+//          (predictive forecasting, error budget gating, E2E remediation, AI postmortem).
+//   client a signal the bulk DQL cannot compute. The DQL scores 0 and the app adds the point later (Runbooks Linked,
+//          which reads the Documents API).
+// `weight` is how many points a passing signal adds. Every built-in assignment weighs 1, so a level's maximum is its signal count.
+export type CheckPass = { kind: "expr"; expr: string } | { kind: "fixed"; value: 0 | 1 } | { kind: "client" };
+// `defaultLevel` is where the built-in model puts the signal ("L1".."L5"); the library order is the display order within a level.
+export interface MaturitySignal { id: string; name: string; defaultLevel: string; pass: CheckPass }
+export interface MaturityLevel { id: string; name: string; color: string }
+export interface MaturityAssignment { signal: string; level: string; weight: number }
+export interface MaturityModel {
+  levels: MaturityLevel[];
+  assignments: MaturityAssignment[];
+  // The grade is a walk up the levels: a level counts as met when its score is at least `threshold` of its maximum.
+  grading: { kind: "cumulative"; threshold: number };
+}
+
+const expr = (e: string): CheckPass => ({ kind: "expr", expr: e });
+const sig = (id: string, defaultLevel: string, name: string, pass: CheckPass): MaturitySignal => ({ id, name, defaultLevel, pass });
+
+export const SIGNALS: MaturitySignal[] = [
+  sig("oneagent_deployed", "L1", "OneAgent Deployed", expr("hostCount > 0")),
+  sig("tracing_validated", "L1", "Tracing Validated", expr("serviceCount > 0")),
+  sig("logs_correlated", "L1", "Logs Correlated", expr("logCount > 0")),
+  sig("smartscape_discovery", "L1", "Smartscape Discovery", expr("serviceCount > 0")),
+  sig("kubernetes", "L1", "Kubernetes", expr("k8sCount == 0 or k8sHealthy")),
+  sig("cloud", "L1", "Cloud", { kind: "fixed", value: 1 }),
+  sig("rum_synthetics", "L1", "RUM / Synthetics", expr("rumCount > 0 or synCount > 0")),
+  sig("golden_signal_slis", "L2", "Golden Signal SLIs", expr("serviceCount > 0")),
+  sig("slos_created", "L2", "SLOs Created", expr("sloCount > 0")),
+  sig("guardians_created", "L2", "Site Reliability Guardians Created", expr("guardianCount > 0")),
+  sig("slo_dashboards", "L2", "SLO Dashboards Published", expr("dashboardCount > 0")),
+  sig("sre_assessment", "L2", "SRE Assessment in ARD", expr("hasTier > 0")),
+  sig("critical_services_tagged", "L2", "Critical Services Tagged", expr("resolved > 0 or criticalCount == 0")),
+  sig("causal_ai_detection", "L3", "Causal AI Detection + Event Correlation", expr("causalTotal > 0")),
+  sig("cicd_integration", "L3", "CI/CD Integration", expr("deployTotal > 0")),
+  sig("itsm_integration", "L3", "ITSM Integration", expr("itsmWorkflows > 0")),
+  sig("runbooks_linked", "L3", "Runbooks Linked", { kind: "client" }),
+  sig("alert_noise_review", "L3", "Alert Noise Review", expr("total7d == 0 or noisePct <= 50")),
+  sig("problems_with_root_cause", "L3", "Problems with Root Cause", expr("causalTotal == 0 or rootCausePct >= 40")),
+  sig("dora_metrics", "L3", "DORA Metrics", expr("deployTotal > 0")),
+  sig("slo_burn_rate_alerting", "L4", "SLO Burn Rate Alerting", expr("burnAlerts > 0")),
+  sig("dynamic_scaling", "L4", "Dynamic Scaling / K8s Autoscaling", expr("scaleTargets > 0 or cloudTotal == 0")),
+  sig("predictive_forecasting", "L4", "Predictive Forecasting", { kind: "fixed", value: 0 }),
+  sig("release_impact_tracking", "L4", "Release Impact Tracking", expr("srgEventTriggered > 0")),
+  sig("error_budget_gating", "L4", "Error Budget Gating", { kind: "fixed", value: 0 }),
+  sig("repetitive_tasks", "L5", "Repetitive Tasks Identified", expr("workflowCount > 0")),
+  sig("workflow_automation", "L5", "Workflow Automation", expr("workflowCount > 0")),
+  sig("e2e_remediation", "L5", "E2E Remediation Automated", { kind: "fixed", value: 0 }),
+  sig("incident_auto_enrichment", "L5", "Incident Auto-Enrichment", expr("totalProblems > 0 and enrichPct >= 50")),
+  sig("ai_postmortem", "L5", "AI Postmortem / PTASK in ARD", { kind: "fixed", value: 0 }),
+];
+
+// Colours given to a level that has none in the table: the built-in five, then more for custom models.
+export const LEVEL_COLORS = ["#57C0F4", "#2E3EEA", "#611CD9", "#B23BE4", "#E436FF", "#FF6EAE", "#FFA04D"];
+export const MAX_LEVELS = 7;
+
+export const DEFAULT_MODEL: MaturityModel = {
+  levels: [
+    { id: "L1", name: "Full Observability", color: LEVEL_COLORS[0] },
+    { id: "L2", name: "Measured Reliability", color: LEVEL_COLORS[1] },
+    { id: "L3", name: "AI-Assisted Operations", color: LEVEL_COLORS[2] },
+    { id: "L4", name: "Proactive Reliability", color: LEVEL_COLORS[3] },
+    { id: "L5", name: "Autonomous Reliability", color: LEVEL_COLORS[4] },
+  ],
+  assignments: SIGNALS.map((s) => ({ signal: s.id, level: s.defaultLevel, weight: 1 })),
+  grading: { kind: "cumulative", threshold: 0.8 },
+};
+
+// The signals assigned to a level, in library order, with the weight each adds.
+export const levelSignals = (levelId: string, model: MaturityModel = DEFAULT_MODEL): { signal: MaturitySignal; weight: number }[] => {
+  const byId = new Map(model.assignments.filter((a) => a.level === levelId).map((a) => [a.signal, a.weight]));
+  return SIGNALS.filter((s) => byId.has(s.id)).map((s) => ({ signal: s, weight: byId.get(s.id) as number }));
+};
+
+// A short, stable name for a model's content, recorded on every snapshot event so history can be read against the model that
+// scored it. "built-in" for the built-in model (also when a table spells out exactly the same rows), else "custom-<hash>".
+export const modelFingerprint = (model: MaturityModel): string => {
+  const text = JSON.stringify(defaultModelRows(model));
+  if (text === JSON.stringify(defaultModelRows(DEFAULT_MODEL))) return "built-in";
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return "custom-" + h.toString(16).padStart(8, "0");
+};
+
+// The most a level can score: the weights of its signals. (`client` signals count: the app adds that point.)
+export const levelMax = (levelId: string, model: MaturityModel = DEFAULT_MODEL): number =>
+  levelSignals(levelId, model).reduce((sum, x) => sum + x.weight, 0);
+
+// The DQL that adds up a level's signals, for `| fieldsAdd l<n>Score =` in the bulk query. One term per signal.
+export const scoreExpression = (levelId: string, model: MaturityModel = DEFAULT_MODEL): string => {
+  const terms = levelSignals(levelId, model).map(({ signal, weight }) => {
+    if (signal.pass.kind === "client") return "0";
+    if (signal.pass.kind === "fixed") return String(signal.pass.value * weight);
+    const test = `if(${signal.pass.expr}, 1, else: 0)`;
+    return weight === 1 ? test : `${weight} * ${test}`;
+  });
+  return "    " + terms.join("\n    + ");
+};
+
+// ── The maturity_model table ─────────────────────────────────────────────────────────────────────────────────────────
+// One row per scored signal. Columns: signal_id, level_order, level_name, level_color, weight (level_color and weight may be blank).
+//   - level_order is the position of the level; the levels are the distinct orders, ranked, and called L1, L2, ... in that
+//     order. Gaps are fine (1, 2, 4 is three levels). A signal with no row is not scored.
+//   - A signal sits in one level only. The most levels is MAX_LEVELS, because each level costs one bulk query.
+//   - A table with no rows means "use the built-in model". A table with a mistake does the same, and says what was wrong.
+export interface ModelRow { signal_id?: unknown; level_order?: unknown; level_name?: unknown; level_color?: unknown; weight?: unknown }
+export interface ModelParse { model: MaturityModel; errors: string[]; custom: boolean }
+
+const clean = (v: unknown): string => (typeof v === "string" ? v.trim() : typeof v === "number" || typeof v === "boolean" ? String(v) : "");
+const HEX = /^#[0-9a-fA-F]{6}$/;
+
+// The built-in model as table rows: what a tenant starts from before it changes anything.
+export const defaultModelRows = (model: MaturityModel = DEFAULT_MODEL): Record<string, string>[] => {
+  const rows: Record<string, string>[] = [];
+  model.levels.forEach((lv, i) => {
+    for (const { signal, weight } of levelSignals(lv.id, model)) {
+      rows.push({ signal_id: signal.id, level_order: String(i + 1), level_name: lv.name, level_color: lv.color, weight: String(weight) });
+    }
+  });
+  return rows;
+};
+
+// The table the model is read from, and the query that reads it. A table that does not exist yet is not an error: the
+// built-in model applies. Workflows create a one-row placeholder (signal_id "__none__"), which counts as no rows.
+export const MODEL_PLACEHOLDER = "__none__";
+export const MATURITY_MODEL_PATH = LOOKUP_PATHS["maturityModel"];
+export const MATURITY_MODEL_QUERY = `${LOAD.maturityModel}
+| limit 200`;
+
+export const parseModelRows = (rows: ModelRow[] | null | undefined, base: MaturityModel = DEFAULT_MODEL): ModelParse => {
+  const given = (rows ?? []).filter((r) => clean(r.signal_id) !== "" && clean(r.signal_id) !== MODEL_PLACEHOLDER);
+  if (given.length === 0) return { model: base, errors: [], custom: false };
+  const errors: string[] = [];
+  const known = new Set(SIGNALS.map((s) => s.id));
+  const seen = new Set<string>();
+  const parsed: { signal: string; order: number; name: string; color: string; weight: number }[] = [];
+  given.forEach((r, i) => {
+    const where = `row ${i + 1}`;
+    const signal = clean(r.signal_id);
+    if (!known.has(signal)) errors.push(`${where}: "${signal}" is not a known signal`);
+    if (seen.has(signal)) errors.push(`${where}: signal "${signal}" appears twice; a signal belongs to one level`);
+    seen.add(signal);
+    const order = Number(clean(r.level_order));
+    if (!Number.isInteger(order) || order < 1) errors.push(`${where}: level_order "${clean(r.level_order)}" must be a whole number, 1 or more`);
+    const wRaw = clean(r.weight);
+    const weight = wRaw === "" ? 1 : Number(wRaw);
+    if (!Number.isInteger(weight) || weight < 1 || weight > 5) errors.push(`${where}: weight "${wRaw}" must be a whole number from 1 to 5`);
+    const color = clean(r.level_color);
+    if (color !== "" && !HEX.test(color)) errors.push(`${where}: level_color "${color}" must look like #1A2B3C`);
+    parsed.push({ signal, order, name: clean(r.level_name), color, weight });
+  });
+  const orders = [...new Set(parsed.map((p) => p.order).filter((o) => Number.isInteger(o) && o >= 1))].sort((a, b) => a - b);
+  if (orders.length > MAX_LEVELS) errors.push(`${orders.length} levels; the most is ${MAX_LEVELS}`);
+  const levels: MaturityLevel[] = orders.map((order, i) => {
+    const rowsOf = parsed.filter((p) => p.order === order);
+    const names = [...new Set(rowsOf.map((p) => p.name).filter((n) => n !== ""))];
+    if (names.length > 1) errors.push(`level_order ${order} has more than one name: ${names.map((n) => `"${n}"`).join(", ")}`);
+    if (names.length === 0) errors.push(`level_order ${order} has no level_name`);
+    const colors = [...new Set(rowsOf.map((p) => p.color).filter((c) => c !== ""))];
+    if (colors.length > 1) errors.push(`level_order ${order} has more than one level_color: ${colors.join(", ")}`);
+    return { id: `L${i + 1}`, name: names[0] ?? "", color: colors[0] ?? LEVEL_COLORS[i % LEVEL_COLORS.length] };
+  });
+  if (errors.length) return { model: base, errors, custom: false };
+  const levelOfOrder = new Map(orders.map((o, i) => [o, `L${i + 1}`]));
+  const assignments: MaturityAssignment[] = parsed.map((p) => ({ signal: p.signal, level: levelOfOrder.get(p.order) as string, weight: p.weight }));
+  return { model: { levels, assignments, grading: base.grading }, errors: [], custom: true };
+};
+
+// ── Editing a model (Settings > Maturity model) ─────────────────────────────────────────────────────────────────────────
+// The editor works on a draft: the levels in order, and for every signal the level it sits in ("" = not scored).
+// These helpers turn a model into a draft and a draft into table rows, and say what is wrong with a draft.
+export interface DraftLevel { key: string; name: string; color: string }
+export interface ModelDraft {
+  levels: DraftLevel[];
+  /** signal id -> key of its level, "" when the signal is not scored */
+  assign: Record<string, string>;
+  weight: Record<string, number>;
+}
+
+export const draftFromModel = (model: MaturityModel): ModelDraft => {
+  const assign: Record<string, string> = {};
+  const weight: Record<string, number> = {};
+  for (const s of SIGNALS) { assign[s.id] = ""; weight[s.id] = 1; }
+  for (const a of model.assignments) { assign[a.signal] = a.level; weight[a.signal] = a.weight; }
+  return { levels: model.levels.map((l) => ({ key: l.id, name: l.name, color: l.color })), assign, weight };
+};
+
+/** The table rows of a draft: levels in order, signals in the library's order within a level. */
+export const draftToRows = (d: ModelDraft): Record<string, string>[] => {
+  const rows: Record<string, string>[] = [];
+  d.levels.forEach((lv, i) => {
+    for (const s of SIGNALS) {
+      if (d.assign[s.id] !== lv.key) continue;
+      rows.push({ signal_id: s.id, level_order: String(i + 1), level_name: lv.name.trim(), level_color: lv.color, weight: String(d.weight[s.id] ?? 1) });
+    }
+  });
+  return rows;
+};
+
+/** What stops a draft from being saved, in words for the person editing it. */
+export const draftErrors = (d: ModelDraft): string[] => {
+  const errors: string[] = [];
+  if (d.levels.length === 0) errors.push("Add at least one level.");
+  d.levels.forEach((lv, i) => {
+    if (!lv.name.trim()) errors.push(`Level ${i + 1} needs a name.`);
+    if (!Object.values(d.assign).includes(lv.key)) errors.push(`Level ${i + 1}${lv.name.trim() ? ` (${lv.name.trim()})` : ""} has no signals. Give it one or remove it.`);
+  });
+  const rows = draftToRows(d);
+  if (rows.length === 0) errors.push("Score at least one signal.");
+  else if (errors.length === 0) errors.push(...parseModelRows(rows).errors);
+  return errors;
+};
+
+// ── Scorecards: the five per-app queries, regrouped into the customer's levels ───────────────────────────────────────────
+// The per-app scorecard queries (ScorecardsPage) are written per built-in level and return one text column per check, keyed
+// "<n>. <name>" (n counted inside the built-in level), plus one points column per check, "@<n>" (1 or 0, the same terms as the
+// level's score). A customer's model puts the same signals into other levels. regroupRecords re-builds a record per model level
+// from those results: the check columns keep their original keys (the detail modals and hover previews look checks up by them),
+// the order follows the model, and the score is the points of the signals the level holds. The marker "@regrouped" tells the
+// card code to keep that order and to ignore the "@" columns.
+export interface ScorecardRecord { level: string; record: Record<string, unknown> }
+
+/** The key a signal's check has in the per-app scorecard records: "<n>. <name>", n counted inside the built-in level. */
+export const checkKeyOfSignal = (signal: MaturitySignal): string =>
+  `${SIGNALS.filter((x) => x.defaultLevel === signal.defaultLevel).findIndex((x) => x.id === signal.id) + 1}. ${signal.name}`;
+
+/** The signal behind a scorecard check key, or undefined when the key is not one of the library's. */
+export const signalOfCheckKey = (key: string): MaturitySignal | undefined => SIGNALS.find((x) => checkKeyOfSignal(x) === key);
+
+export const REGROUPED_MARKER = "@regrouped";
+
+export const regroupRecords = (model: MaturityModel, originals: ScorecardRecord[]): ScorecardRecord[] => {
+  const byLevel = new Map(originals.map((o) => [o.level, o.record]));
+  return model.levels.map((lv, i) => {
+    const record: Record<string, unknown> = { [REGROUPED_MARKER]: true };
+    let current = 0;
+    let max = 0;
+    for (const { signal, weight } of levelSignals(lv.id, model)) {
+      max += weight;
+      const key = checkKeyOfSignal(signal);
+      const original = byLevel.get(signal.defaultLevel);
+      if (!original || !(key in original)) continue;
+      const status = String(original[key]);
+      record[key] = status;
+      const n = key.slice(0, key.indexOf("."));
+      const pts = original[`@${n}`];
+      const earned =
+        signal.pass.kind === "fixed" ? signal.pass.value
+        : signal.pass.kind === "client" || pts === undefined || pts === null ? (/^pass/i.test(status) ? 1 : 0)
+        : Number(pts) > 0 ? 1 : 0;
+      current += earned * weight;
+    }
+    record[`L${i + 1} Score`] = `${current} / ${max}`;
+    return { level: lv.id, record };
+  });
+};
+
+// ── Bulk queries, assembled from the signals of each level ───────────────────────────────────────────────────────────
+// A level's bulk query is: one row per application (tagged services, plus every catalog application, minus the retired
+// and inactive ones), then one lookup per DATA BLOCK the level's signals need, null-filled, then the derived columns
+// (percentages and the like), then the score the model gives. A block is one lookup that adds columns to the row; it is
+// included only when a signal of the level reads one of its columns, so moving a signal to another level moves the data
+// it needs with it. Each signal's `pass` expression names the columns it reads; the blocks and derived columns that
+// supply them are found from the names (the check script proves every name has a supplier).
+//
+// The built-in model produces, for L1 to L4, the same queries as the hand-written ones did, apart from one rename: the
+// service count column was called svcCount in L3 and L4 and is serviceCount everywhere now, so a signal reads the same
+// column in any level. And L1 no longer null-fills serviceCount, which is never null. L5 used to start from problems and
+// append workflows; it now starts from the same rows as the other levels, which also leaves retired applications out of
+// it. Its scores are the same for every application in the catalog (checked on live tenants before release).
+interface DataBlock { id: string; columns: string[]; fill: string[]; lookup: () => string }
+interface DerivedColumn { column: string; needs: string[]; line: string }
+
+// `fill` lists the columns that are 0 when the lookup finds nothing, in the order the null-fill lists them.
+export const DATA_BLOCKS: DataBlock[] = [
+  { id: "hosts", columns: ["hostCount", "fullStackCount"], fill: ["hostCount"], lookup: () => `| lookup [
     fetch dt.entity.host
     | limit 100000
     | filter lifetime[end] > asTimestamp(now()-2h)
@@ -483,14 +758,14 @@ ${excludeInactiveApps()}
         hostCount = count(),
         fullStackCount = countIf(monitoringMode == "FULL_STACK" or isNull(monitoringMode)),
         by:{${APP_ID}}
-  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{hostCount, fullStackCount}
-// Cluster-name-prefix detection (same as the L1 scorecard): workloads are often tagged with a sub-application's ID.
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{hostCount, fullStackCount}` },
+  { id: "k8sClusters", columns: ["k8sCount"], fill: ["k8sCount"], lookup: () => `// Cluster-name-prefix detection (same as the L1 scorecard): workloads are often tagged with a sub-application's ID.
 | lookup [
     fetch dt.entity.kubernetes_cluster
     | fieldsAdd ${APP_ID} = lower(splitString(entity.name, "-")[0])
     | summarize k8sCount = count(), by:{${APP_ID}}
-  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sCount}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sCount}` },
+  { id: "k8sOperator", columns: ["cloudNativeOperatorHealthy"], fill: ["cloudNativeOperatorHealthy"], lookup: () => `| lookup [
     smartscapeNodes K8S_DAEMONSET
     | filter matchesPhrase(k8s.workload.name, "oneagent") and not matchesPhrase(k8s.workload.name, "csi-driver")
     | fieldsAdd ${APP_ID} = lower(splitString(k8s.cluster.name, "-")[0])
@@ -502,125 +777,55 @@ ${excludeInactiveApps()}
     | summarize
         cloudNativeOperatorHealthy = countIf(component == "cloudnativefullstack" and desired > 0 and ready == desired),
         by:{${APP_ID}}
-  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{cloudNativeOperatorHealthy}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{cloudNativeOperatorHealthy}` },
+  { id: "k8sTracing", columns: ["k8sScopedTracing"], fill: ["k8sScopedTracing"], lookup: () => `| lookup [
     timeseries reqs = sum(dt.service.request.count), by:{k8s.cluster.name}, from:now()-2h
     | fieldsAdd ${APP_ID} = lower(splitString(k8s.cluster.name, "-")[0]),
         total = arraySum(reqs)
     | summarize k8sScopedTracing = sum(total), by:{${APP_ID}}
-  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sScopedTracing}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sScopedTracing}` },
+  { id: "k8sLogs", columns: ["k8sScopedLogs"], fill: ["k8sScopedLogs"], lookup: () => `| lookup [
     fetch logs, samplingRatio:1000, from:now()-2h
     | filter isNotNull(k8s.cluster.name)
     | fieldsAdd ${APP_ID} = lower(splitString(k8s.cluster.name, "-")[0])
     | summarize k8sScopedLogs = count(), by:{${APP_ID}}
-  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sScopedLogs}
-${logsLookupBulk()}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{k8sScopedLogs}` },
+  { id: "logs", columns: ["logCount"], fill: ["logCount"], lookup: () => logsLookupBulk() },
+  { id: "rum", columns: ["rumCount"], fill: ["rumCount"], lookup: () => `| lookup [
     fetch dt.entity.application, from:now()-1000d
     ${appIdFromEntityTags()}
     ${expandAppId()}
     | fieldsAdd rumActive = if(lifetime[end] > now()-7d, true, else: false)
     | summarize rumCount = countIf(rumActive == true), by:{${APP_ID}}
-  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{rumCount}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{rumCount}` },
+  { id: "synthetics", columns: ["synCount"], fill: ["synCount"], lookup: () => `| lookup [
     fetch dt.entity.synthetic_test
     ${appIdFromEntityTags()}
     ${expandAppId()}
     | summarize synCount = count(), by:{${APP_ID}}
-  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{synCount}
-| fieldsAdd
-    hostCount = if(isNull(hostCount), 0, else: hostCount),
-    serviceCount = if(isNull(serviceCount), 0, else: serviceCount),
-    k8sCount = if(isNull(k8sCount), 0, else: k8sCount),
-    cloudNativeOperatorHealthy = if(isNull(cloudNativeOperatorHealthy), 0, else: cloudNativeOperatorHealthy),
-    k8sScopedTracing = if(isNull(k8sScopedTracing), 0, else: k8sScopedTracing),
-    k8sScopedLogs = if(isNull(k8sScopedLogs), 0, else: k8sScopedLogs),
-    logCount = if(isNull(logCount), 0, else: logCount),
-    rumCount = if(isNull(rumCount), 0, else: rumCount),
-    synCount = if(isNull(synCount), 0, else: synCount)
-| fieldsAdd k8sHealthy = cloudNativeOperatorHealthy > 0 and k8sScopedTracing > 0 and k8sScopedLogs > 0
-| fieldsAdd l1Score =
-    if(hostCount > 0, 1, else: 0)
-    + if(serviceCount > 0, 1, else: 0)
-    + if(logCount > 0, 1, else: 0)
-    + if(serviceCount > 0, 1, else: 0)
-    + if(k8sCount == 0 or k8sHealthy, 1, else: 0)
-    + 1
-    + if(rumCount > 0 or synCount > 0, 1, else: 0)
-| fields ${APP_ID}, l1Score, serviceCount, hostCount, k8sCount, logCount`;
-
-// ── Bulk L2: per-app measured reliability signals ──
-// Checks: golden signals, SLOs, guardians, dashboards, SRE assessment, critical services → 6 max
-// FIXED (2026-08-29): SLOs and Guardians were both hardcoded +0 despite being plain
-// DQL lookups (no REST call needed) — trivial to add, previously just never wired.
-// Critical Services Tagged is new: see /lookups/dtsrepoweredapp/critical_services in ScorecardsPage.tsx.
-// Mirrors l2Query in ScorecardsPage.tsx; keep the two in sync.
-export const BULK_L2_QUERY = `fetch dt.entity.service
-${appIdFromEntityTags()}
-${expandAppId()}
-| filter stringLength(${APP_ID}) <= ${ID_MAX}
-| summarize serviceCount = count(), by:{${APP_ID}}
-${catalogRowsAppend("serviceCount")}
-${excludeInactiveApps()}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{synCount}` },
+  { id: "dashboards", columns: ["dashboardCount"], fill: ["dashboardCount"], lookup: () => `| lookup [
     ${LOAD.sloDashboards}
     | fieldsAdd appId = lower(appId)
     | summarize dashboardCount = count(), by:{appId}
-  ], sourceField:${APP_ID}, lookupField:appId, fields:{dashboardCount}
-${hasTierLookup()}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{dashboardCount}` },
+  { id: "tier", columns: ["hasTier"], fill: ["hasTier"], lookup: () => hasTierLookup() },
+  { id: "slos", columns: ["sloCount"], fill: ["sloCount"], lookup: () => `| lookup [
     ${LOAD.slo}
     | fieldsAdd appId = ${SLO_APP_ID_EXPR}
     | summarize sloCount = count(), by:{appId}
-  ], sourceField:${APP_ID}, lookupField:appId, fields:{sloCount}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{sloCount}` },
+  { id: "guardians", columns: ["guardianCount"], fill: ["guardianCount"], lookup: () => `| lookup [
     ${LOAD.guardians}
     | fieldsAdd appId = lower(appId)
     | summarize guardianCount = count(), by:{appId}
-  ], sourceField:${APP_ID}, lookupField:appId, fields:{guardianCount}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{guardianCount}` },
+  { id: "criticalServices", columns: ["criticalCount", "resolved"], fill: ["criticalCount", "resolved"], lookup: () => `| lookup [
     ${LOAD.criticalServices}
     | fieldsAdd appId = lower(appId)
     | summarize criticalCount = count(), resolved = countIf(entity_ids != "-"), by:{appId}
-  ], sourceField:${APP_ID}, lookupField:appId, fields:{criticalCount, resolved}
-| fieldsAdd
-    dashboardCount = if(isNull(dashboardCount), 0, else: dashboardCount),
-    hasTier = if(isNull(hasTier), 0, else: hasTier),
-    sloCount = if(isNull(sloCount), 0, else: sloCount),
-    guardianCount = if(isNull(guardianCount), 0, else: guardianCount),
-    criticalCount = if(isNull(criticalCount), 0, else: criticalCount),
-    resolved = if(isNull(resolved), 0, else: resolved)
-| fieldsAdd l2Score =
-    if(serviceCount > 0, 1, else: 0)
-    + if(sloCount > 0, 1, else: 0)
-    + if(guardianCount > 0, 1, else: 0)
-    + if(dashboardCount > 0, 1, else: 0)
-    + if(hasTier > 0, 1, else: 0)
-    + if(resolved > 0 or criticalCount == 0, 1, else: 0)
-| fields ${APP_ID}, l2Score`;
-
-// ── Bulk L3: per-app AI ops signals ──
-// Checks: causal AI, CI/CD, ITSM routing, runbooks(0 — needs the Documents API,
-// which is per-app only via app function), alert noise, root cause, DORA → 7 max.
-// FIXED (2026-08-28): this previously returned a hardcoded l3Score = 0 for every
-// app — the comment claimed Davis auth was missing, but the L3 scorecard queries
-// dt.davis.problems successfully, so the leaderboard's L3 column was simply blank
-// for all 563 applications. Mirrors l3Query in ScorecardsPage.tsx.
-//
-// Runbooks Linked is NOT computed in this DQL query — the Documents API it
-// depends on has no Grail equivalent. FIXED (2026-08-29): it's no longer a
-// permanent 0 either. getAllRunbookCounts (a bulk sibling of the modal's
-// getRunbookDetail) reads the Documents API once for every application ID in the
-// tenant, and its result is merged into l3Score client-side, below.
-export const BULK_L3_QUERY = `fetch dt.entity.service
-${appIdFromEntityTags()}
-${expandAppId()}
-| filter stringLength(${APP_ID}) <= ${ID_MAX}
-| summarize svcCount = count(), by:{${APP_ID}}
-${catalogRowsAppend("svcCount")}
-${excludeInactiveApps()}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{criticalCount, resolved}` },
+  { id: "problems7d", columns: ["total7d", "causalTotal", "causalWithCause", "noiseTotal"], fill: ["total7d", "causalTotal", "causalWithCause", "noiseTotal"], lookup: () => `| lookup [
     fetch dt.davis.problems, from:now()-7d
     | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)
     ${appIdFromProblemTags()}
@@ -634,55 +839,22 @@ ${excludeInactiveApps()}
         causalWithCause = countIf(isCausal and isNotNull(root_cause_entity_id)),
         noiseTotal = countIf(isNoise),
         by:{appId}
-  ], sourceField:${APP_ID}, lookupField:appId, fields:{total7d, causalTotal, causalWithCause, noiseTotal}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{total7d, causalTotal, causalWithCause, noiseTotal}` },
+  { id: "deployments", columns: ["deployTotal"], fill: ["deployTotal"], lookup: () => `| lookup [
     fetch events, from:now()-30d
     | filter event.type == "CUSTOM_DEPLOYMENT"
     ${deploymentAppIdLines()}
     | summarize deployTotal = count(), by:{appId}
-  ], sourceField:${APP_ID}, lookupField:appId, fields:{deployTotal}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{deployTotal}` },
+  { id: "itsmWorkflows", columns: ["itsmWorkflows"], fill: ["itsmWorkflows"], lookup: () => `| lookup [
     fetch dt.system.events, from:now()-30d
     | filter event.provider == "AUTOMATION_ENGINE"
     | filter event.kind == "WORKFLOW_EVENT" and event.type == "WORKFLOW_EXECUTION"
     | filter matchesValue(\`dt.automation_engine.workflow.title\`, "* Production Dynatrace Alerts")
     | fieldsAdd wfAppId = lower(arrayFirst(splitString(\`dt.automation_engine.workflow.title\`, " ")))${canonNL("wfAppId")}
     | summarize itsmWorkflows = countDistinct(\`dt.automation_engine.workflow.id\`), by:{wfAppId}
-  ], sourceField:${APP_ID}, lookupField:wfAppId, fields:{itsmWorkflows}
-| fieldsAdd
-    total7d = if(isNull(total7d), 0, else: total7d),
-    causalTotal = if(isNull(causalTotal), 0, else: causalTotal),
-    causalWithCause = if(isNull(causalWithCause), 0, else: causalWithCause),
-    noiseTotal = if(isNull(noiseTotal), 0, else: noiseTotal),
-    deployTotal = if(isNull(deployTotal), 0, else: deployTotal),
-    itsmWorkflows = if(isNull(itsmWorkflows), 0, else: itsmWorkflows)
-| fieldsAdd noisePct = if(total7d > 0, round(toDouble(noiseTotal) * 100.0 / toDouble(total7d), decimals:0), else: 0.0)
-| fieldsAdd rootCausePct = if(causalTotal > 0, round(toDouble(causalWithCause) * 100.0 / toDouble(causalTotal), decimals:0), else: 0.0)
-| fieldsAdd l3Score =
-    if(causalTotal > 0, 1, else: 0)
-    + if(deployTotal > 0, 1, else: 0)
-    + if(itsmWorkflows > 0, 1, else: 0)
-    + 0
-    + if(total7d == 0 or noisePct <= 50, 1, else: 0)
-    + if(causalTotal == 0 or rootCausePct >= 40, 1, else: 0)
-    + if(deployTotal > 0, 1, else: 0)
-| fields ${APP_ID}, l3Score`;
-
-// ── Bulk L4: per-app proactive signals ──
-// Checks: burn-rate alerting, dynamic scaling/K8s autoscaling, predictive
-// forecasting(0 — not adopted tenant-wide), release impact tracking,
-// error budget gating(0 — no ServiceNow integration) → 5 max.
-// Mirrors l4Query in ScorecardsPage.tsx; keep the two in sync.
-// Deployment count is deliberately omitted here: it only distinguishes
-// warn from fail on release impact, and never contributes to the score.
-export const BULK_L4_QUERY = `fetch dt.entity.service
-${appIdFromEntityTags()}
-${expandAppId()}
-| filter stringLength(${APP_ID}) <= ${ID_MAX}
-| summarize svcCount = count(), by:{${APP_ID}}
-${catalogRowsAppend("svcCount")}
-${excludeInactiveApps()}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:wfAppId, fields:{itsmWorkflows}` },
+  { id: "burnAlerts", columns: ["burnAlerts"], fill: ["burnAlerts"], lookup: () => `| lookup [
     fetch dt.davis.problems, from:now()-30d
     | filter isNull(dt.davis.is_duplicate) or not(dt.davis.is_duplicate)
     | filter event.category == "CUSTOM_ALERT"
@@ -690,8 +862,8 @@ ${excludeInactiveApps()}
     ${appIdFromNameWords("event.name", "appId", "burnWord")}
     | filter isNotNull(appId)
     | summarize burnAlerts = countDistinct(event.name), by:{appId}
-  ], sourceField:${APP_ID}, lookupField:appId, fields:{burnAlerts}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{burnAlerts}` },
+  { id: "cloudScaling", columns: ["cloudTotal", "scaleTargets"], fill: ["cloudTotal", "scaleTargets"], lookup: () => `| lookup [
     smartscapeNodes "AWS*"
     | fieldsFlatten \`tags:aws\`, fields:{${CLOUD_FIELD}}
     | filter isNotNull(${CLOUD_FIELD})
@@ -700,8 +872,8 @@ ${excludeInactiveApps()}
         cloudTotal = count(),
         scaleTargets = countIf(matchesValue(type, "AWS_AUTOSCALING_AUTOSCALINGGROUP", "AWS_APPLICATIONAUTOSCALING_SCALABLETARGET", "AWS_EKS_NODEGROUP")),
         by:{appId = cloudApp}
-  ], sourceField:${APP_ID}, lookupField:appId, fields:{cloudTotal, scaleTargets}
-| lookup [
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{cloudTotal, scaleTargets}` },
+  { id: "releaseValidations", columns: ["srgEventTriggered"], fill: ["srgEventTriggered"], lookup: () => `| lookup [
     fetch events, from:now()-30d
     | filter event.kind == "SDLC_EVENT"
     | filter event.type == "validation" and event.status == "finished"
@@ -709,75 +881,100 @@ ${excludeInactiveApps()}
     | filter isNotNull(appId)
     | fieldsAdd trig = coalesce(\`dt.automation_engine.workflow_execution.trigger.type\`, "Manual")
     | summarize srgEventTriggered = countIf(trig != "Schedule" and trig != "Manual"), by:{appId}
-  ], sourceField:${APP_ID}, lookupField:appId, fields:{srgEventTriggered}
-| fieldsAdd
-    burnAlerts = if(isNull(burnAlerts), 0, else: burnAlerts),
-    cloudTotal = if(isNull(cloudTotal), 0, else: cloudTotal),
-    scaleTargets = if(isNull(scaleTargets), 0, else: scaleTargets),
-    srgEventTriggered = if(isNull(srgEventTriggered), 0, else: srgEventTriggered)
-| fieldsAdd l4Score =
-    if(burnAlerts > 0, 1, else: 0)
-    + if(scaleTargets > 0 or cloudTotal == 0, 1, else: 0)
-    + 0
-    + if(srgEventTriggered > 0, 1, else: 0)
-    + 0
-| fields ${APP_ID}, l4Score`;
-
-// ── Bulk L5: per-app autonomous signals ──
-// Checks: repetitive tasks, workflow automation, E2E remediation(0 — not detected),
-// incident auto-enrichment, AI postmortem(0 — not detected) → 5 max
-// FIXED (2026-08-29): Incident Auto-Enrichment was dropped entirely — this query
-// never fetched dt.davis.problems at all, so a real, computable signal always
-// scored 0 on the leaderboard. Mirrors l5Query in ScorecardsPage.tsx; keep in sync.
-// FIXED (2026-08-30): the workflowCount signal previously counted ANY bizevent
-// whose event.type merely contained "workflow" — near-universal noise
-// (ServiceNow CMDB import events, other teams' cost/cloud-inventory reporting
-// workflows, even the new daily maturity-snapshot bizevent), so nearly every
-// app passed regardless of real automation. Now requires an actual Automation
-// Engine WORKFLOW_EXECUTION whose title starts with the app's code — same
-// convention as the ITSM Integration check (L3 #3).
-// FIXED (2026-10-22): the query used to start from workflow executions, so an application with problems but
-// no workflows got no row at all and its enrichment credit was lost, while the per-app scorecard (which
-// starts from the application) gave it that credit. It now starts from problems, appends the workflow
-// counts, and merges, so every application with either signal is scored the same as on the scorecard.
-export const BULK_L5_QUERY = `fetch dt.davis.problems
-${appIdFromProblemTags()}
-| filter isNotNull(appId)
-| filter dt.davis.is_duplicate == false
-| fieldsAdd hasItsmProfile = toString(labels.alerting_profile) != "[\\"Default\\"]"
-    and isNotNull(labels.alerting_profile)
-| summarize
-    totalProblems = count(),
-    enrichedProblems = countIf(hasItsmProfile == true),
-    by:{${APP_ID} = appId}
-| append [
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{srgEventTriggered}` },
+  { id: "problemEnrichment", columns: ["totalProblems", "enrichedProblems"], fill: ["totalProblems", "enrichedProblems"], lookup: () => `| lookup [
+    fetch dt.davis.problems
+    ${appIdFromProblemTags()}
+    | filter isNotNull(appId)
+    | fieldsAdd appId = lower(appId)
+    | filter dt.davis.is_duplicate == false
+    | fieldsAdd hasItsmProfile = toString(labels.alerting_profile) != "[\\"Default\\"]"
+        and isNotNull(labels.alerting_profile)
+    | summarize
+        totalProblems = count(),
+        enrichedProblems = countIf(hasItsmProfile == true),
+        by:{appId}
+  ], sourceField:${APP_ID}, lookupField:appId, fields:{totalProblems, enrichedProblems}` },
+  { id: "workflows", columns: ["workflowCount"], fill: ["workflowCount"], lookup: () => `| lookup [
     fetch dt.system.events, from:now()-30d
     | filter event.provider == "AUTOMATION_ENGINE"
     | filter event.kind == "WORKFLOW_EVENT" and event.type == "WORKFLOW_EXECUTION"
     ${appIdFromWorkflowTitle()}
     | filter isNotNull(${APP_ID})
     | summarize workflowCount = countDistinct(\`dt.automation_engine.workflow.id\`), by:{${APP_ID}}
-  ]
-| summarize
-    totalProblems = sum(totalProblems),
-    enrichedProblems = sum(enrichedProblems),
-    workflowCount = sum(workflowCount),
-    by:{${APP_ID}}
-| filter stringLength(${APP_ID}) <= ${ID_MAX}
-| fieldsAdd
-    totalProblems = if(isNull(totalProblems), 0, else: totalProblems),
-    enrichedProblems = if(isNull(enrichedProblems), 0, else: enrichedProblems),
-    workflowCount = if(isNull(workflowCount), 0, else: workflowCount)
-| fieldsAdd enrichPct = if(totalProblems > 0,
+  ], sourceField:${APP_ID}, lookupField:${APP_ID}, fields:{workflowCount}` },
+];
+
+// Columns computed from lookup columns. `needs` are the columns the line reads.
+export const DERIVED_COLUMNS: DerivedColumn[] = [
+  { column: "k8sHealthy", needs: ["cloudNativeOperatorHealthy", "k8sScopedTracing", "k8sScopedLogs"], line: "| fieldsAdd k8sHealthy = cloudNativeOperatorHealthy > 0 and k8sScopedTracing > 0 and k8sScopedLogs > 0" },
+  { column: "noisePct", needs: ["total7d", "noiseTotal"], line: "| fieldsAdd noisePct = if(total7d > 0, round(toDouble(noiseTotal) * 100.0 / toDouble(total7d), decimals:0), else: 0.0)" },
+  { column: "rootCausePct", needs: ["causalTotal", "causalWithCause"], line: "| fieldsAdd rootCausePct = if(causalTotal > 0, round(toDouble(causalWithCause) * 100.0 / toDouble(causalTotal), decimals:0), else: 0.0)" },
+  { column: "enrichPct", needs: ["totalProblems", "enrichedProblems"], line: `| fieldsAdd enrichPct = if(totalProblems > 0,
     round(toDouble(enrichedProblems) * 100.0 / toDouble(totalProblems), decimals:0),
-    else: 0.0)
-| fieldsAdd l5Score =
-    if(workflowCount > 0, 1, else: 0)
-    + if(workflowCount > 0, 1, else: 0)
-    + 0
-    + if(totalProblems > 0 and enrichPct >= 50, 1, else: 0)
-    + 0
-| fields ${APP_ID}, l5Score`;
+    else: 0.0)` },
+];
+
+// The column every row has: the number of tagged services (0 for a catalog application with none).
+const BASE_COLUMNS = ["serviceCount"];
+const identifiers = (e: string): string[] => e.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+const DQL_WORDS = new Set(["and", "or", "not", "true", "false", "null"]);
+
+// The columns the signal expressions of a level read, with the derived columns they pull in.
+export const columnsUsedByLevel = (levelId: string, model: MaturityModel = DEFAULT_MODEL): string[] => {
+  const used = new Set<string>();
+  for (const { signal } of levelSignals(levelId, model)) {
+    if (signal.pass.kind === "expr") for (const w of identifiers(signal.pass.expr)) if (!DQL_WORDS.has(w)) used.add(w);
+  }
+  for (let again = true; again; ) {
+    again = false;
+    for (const d of DERIVED_COLUMNS) if (used.has(d.column)) for (const n of d.needs) if (!used.has(n)) { used.add(n); again = true; }
+  }
+  return [...used];
+};
+
+// Every identifier a signal reads is supplied by the base row, a data block or a derived column. Returns the ones that are not.
+export const unsuppliedColumns = (): string[] => {
+  const supplied = new Set<string>([...BASE_COLUMNS, ...DATA_BLOCKS.flatMap((b) => b.columns), ...DERIVED_COLUMNS.map((d) => d.column)]);
+  const bad = new Set<string>();
+  for (const s of SIGNALS) if (s.pass.kind === "expr") for (const w of identifiers(s.pass.expr)) if (!DQL_WORDS.has(w) && !supplied.has(w)) bad.add(`${s.id}: ${w}`);
+  return [...bad];
+};
+
+// L1 also returns a few counts alongside its score, for display. Only those the level actually computes.
+const L1_DISPLAY_COLUMNS = ["serviceCount", "hostCount", "k8sCount", "logCount"];
+
+export const bulkQueryForLevel = (levelId: string, model: MaturityModel = DEFAULT_MODEL): string => {
+  const n = levelId.slice(1);
+  const used = columnsUsedByLevel(levelId, model);
+  const blocks = DATA_BLOCKS.filter((b) => b.columns.some((c) => used.includes(c)));
+  const fills = blocks.flatMap((b) => b.fill).map((c) => `    ${c} = if(isNull(${c}), 0, else: ${c})`);
+  const derived = DERIVED_COLUMNS.filter((d) => used.includes(d.column)).map((d) => d.line);
+  const provided = new Set<string>([...BASE_COLUMNS, ...blocks.flatMap((b) => b.columns)]);
+  const out = [`${APP_ID}`, `l${n}Score`, ...(levelId === "L1" ? L1_DISPLAY_COLUMNS.filter((c) => provided.has(c)) : [])];
+  const parts = [
+    `fetch dt.entity.service
+${appIdFromEntityTags()}
+${expandAppId()}
+| filter stringLength(${APP_ID}) <= ${ID_MAX}
+| summarize serviceCount = count(), by:{${APP_ID}}
+${catalogRowsAppend("serviceCount")}
+${excludeInactiveApps()}`,
+    ...blocks.map((b) => b.lookup()),
+    ...(fills.length ? [`| fieldsAdd\n${fills.join(",\n")}`] : []),
+    ...derived,
+    `| fieldsAdd l${n}Score =\n${scoreExpression(levelId, model)}`,
+    `| fields ${out.join(", ")}`,
+  ];
+  return parts.join("\n");
+};
+
+// The five queries of the built-in model, as the leaderboard and the daily snapshot use them.
+export const BULK_L1_QUERY = bulkQueryForLevel("L1");
+export const BULK_L2_QUERY = bulkQueryForLevel("L2");
+export const BULK_L3_QUERY = bulkQueryForLevel("L3");
+export const BULK_L4_QUERY = bulkQueryForLevel("L4");
+export const BULK_L5_QUERY = bulkQueryForLevel("L5");
 
 // ── Readiness probes ──
 // One read-only DQL query per measurable input, behind the Readiness page. Each returns a few small

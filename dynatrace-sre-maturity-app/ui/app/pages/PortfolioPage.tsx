@@ -7,6 +7,7 @@ import { MaturityLeaderboard, TierMaturityData } from "../components/MaturityLea
 
 import { APP_ID_FIELD, APP_ID_LABEL, APP_ID_MAX_LENGTH } from "../settings/appSettings";
 import { parseAppIdFromTags } from "../queries/maturityQueries";
+import { levelForPct, useModelContext } from "../hooks/MaturityModelContext";
 // --- Styled components ---
 
 function TierBadge({ tier }: { tier: string }) {
@@ -56,14 +57,6 @@ function ServiceBar({ count, max }: { count: number; max: number }) {
 
 // --- Summary banner ---
 
-function getMaturityLevel(pct: number): { level: string; label: string; color: string } {
-  if (pct >= 80) return { level: "L5", label: "Autonomous", color: "#49C2B3" };
-  if (pct >= 65) return { level: "L4", label: "Proactive", color: "#8D1CDC" };
-  if (pct >= 50) return { level: "L3", label: "AI-Assisted", color: "#5E28E5" };
-  if (pct >= 30) return { level: "L2", label: "Measured", color: "#1966FF" };
-  return { level: "L1", label: "Observe", color: "#3BACF0" };
-}
-
 interface TierInfo {
   tier: string;
   count: number;
@@ -78,6 +71,7 @@ function PortfolioSummary({
   totalApps: number;
   tierInfo: TierInfo[];
 }) {
+  const { model, custom } = useModelContext();
   return (
     <div style={{
       background: "linear-gradient(135deg, #1A2440 0%, #1A2440 100%)",
@@ -104,7 +98,7 @@ function PortfolioSummary({
           <div style={{ fontSize: 11, fontWeight: 600, color: "rgba(255,255,255,0.35)", letterSpacing: 1, marginBottom: 10 }}>APPS BY BUSINESS CRITICALITY</div>
           <div className="sre-tier-grid">
           {tierInfo.map((t) => {
-            const ml = getMaturityLevel(t.maturityPct);
+            const ml = levelForPct(t.maturityPct, model, custom);
             const tierColors: Record<string, string> = {
               "1 - most critical": "#C93FDB",
               "2 - somewhat critical": "#8D1CDC",

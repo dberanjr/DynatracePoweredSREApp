@@ -6,7 +6,8 @@
 import { CHECK_DETAIL_CONFIGS } from "./checkDetailConfigs";
 
 export type Status = "pass" | "fail" | "warn" | "na";
-export type LevelId = "L1" | "L2" | "L3" | "L4" | "L5";
+/** "L1".."Ln": the levels of the maturity model (five by default). */
+export type LevelId = string;
 
 export function getStatus(value: string): Status {
   const v = value.toLowerCase();
@@ -21,7 +22,16 @@ function checkIndexOf(key: string): number {
   return m ? parseInt(m[1], 10) : 0;
 }
 
-const LEVEL_NUMBER: Record<LevelId, number> = { L1: 1, L2: 2, L3: 3, L4: 4, L5: 5 };
+const levelNumber = (level: LevelId): number => Number(level.slice(1)) || 0;
+
+/** Marks a record rebuilt from the customer's maturity model (see regroupRecords): its checks are in the order of the model. */
+const REGROUPED = "@regrouped";
+
+/** The check columns of a scorecard record, in the order they are shown: query order for a regrouped record, numbered order otherwise. */
+export function checkKeysOf(record: Record<string, unknown>): string[] {
+  const keys = Object.keys(record).filter((k) => !k.toLowerCase().includes("score") && !k.startsWith("@"));
+  return record[REGROUPED] ? keys : keys.sort((a, b) => checkIndexOf(a) - checkIndexOf(b));
+}
 
 /** One level's resolved DQL record, ready to rank. */
 export interface LevelRecord {
@@ -41,15 +51,13 @@ export interface CheckResult {
 /** Every check across the given levels, sorted by level then check index. */
 export function flattenChecks(levelRecords: LevelRecord[]): CheckResult[] {
   const out: CheckResult[] = [];
-  const sorted = [...levelRecords].sort((a, b) => LEVEL_NUMBER[a.level] - LEVEL_NUMBER[b.level]);
+  const sorted = [...levelRecords].sort((a, b) => levelNumber(a.level) - levelNumber(b.level));
   for (const lr of sorted) {
-    const keys = Object.keys(lr.record)
-      .filter((k) => !k.toLowerCase().includes("score"))
-      .sort((a, b) => checkIndexOf(a) - checkIndexOf(b));
-    for (const key of keys) {
+    // checkIndex is the position in the level as shown (the number in the key is the check's number in its built-in level).
+    checkKeysOf(lr.record).forEach((key, i) => {
       const value = String(lr.record[key]);
-      out.push({ key, value, status: getStatus(value), level: lr.level, checkIndex: checkIndexOf(key) });
-    }
+      out.push({ key, value, status: getStatus(value), level: lr.level, checkIndex: i + 1 });
+    });
   }
   return out;
 }

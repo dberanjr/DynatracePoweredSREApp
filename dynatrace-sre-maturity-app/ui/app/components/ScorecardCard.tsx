@@ -7,8 +7,9 @@ import React from "react";
 import { Link } from "react-router-dom";
 import { Paragraph } from "@dynatrace/strato-components/typography";
 import { RefreshOverlay } from "./RefreshOverlay";
-import { LEVEL_META, LEVEL_CHECK_COUNT, CHECK_DETAIL_CONFIGS } from "./checkDetailConfigs";
-import { LevelId, Status, getStatus, getFailingChecks, splitByOwnership, CheckResult } from "./checkStatus";
+import { CHECK_DETAIL_CONFIGS } from "./checkDetailConfigs";
+import { LevelId, Status, getStatus, getFailingChecks, splitByOwnership, checkKeysOf, CheckResult } from "./checkStatus";
+import { useModelContext } from "../hooks/MaturityModelContext";
 import { CheckHoverPreview } from "./CheckHoverPreview";
 import { HardcodedBadge } from "./HardcodedBadge";
 import { SkeletonBar } from "./SkeletonBar";
@@ -101,19 +102,19 @@ function CardHeader({ level, title, accentColor, current, total }: { level: Leve
   );
 }
 
-function EngineerRow({ level, checkKey, value, onCheckOpen }: { level: LevelId; checkKey: string; value: string; onCheckOpen: Props["onCheckOpen"] }) {
+function EngineerRow({ level, position, accent, checkKey, value, onCheckOpen }: { level: LevelId; position: number; accent: string; checkKey: string; value: string; onCheckOpen: Props["onCheckOpen"] }) {
   const status = getStatus(value);
   const s = STATUS_STYLES[status];
   const display = value.replace(/^(pass|fail|warn|n\/a)\s*/i, "");
   const hardcoded = CHECK_DETAIL_CONFIGS[checkKey]?.hardcoded ?? false;
   const [hovered, setHovered] = React.useState(false);
-  const indexMatch = checkKey.match(/^(\d+)\./);
-  const idx = `${level}-${indexMatch ? indexMatch[1] : "?"}`;
+  // The number is the check's position in the level as laid out (the number in the key is its number in the built-in level).
+  const idx = `${level}-${position}`;
   const title = checkKey.replace(/^\d+\.\s*/, "");
   const { metric, unit } = parseMetric(display);
 
   return (
-    <CheckHoverPreview checkKey={checkKey} value={value} accentColor={LEVEL_META[level].color}>
+    <CheckHoverPreview checkKey={checkKey} value={value} accentColor={accent}>
       <div
         onClick={() => onCheckOpen(level, checkKey, value)}
         onMouseEnter={() => setHovered(true)}
@@ -134,7 +135,7 @@ function EngineerRow({ level, checkKey, value, onCheckOpen }: { level: LevelId; 
       >
         <div style={{ width: 4, flexShrink: 0, background: s.rail }} />
         <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 8, padding: "6px 0" }}>
-          <span style={{ fontSize: 12, fontWeight: 900, color: LEVEL_META[level].color, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+          <span style={{ fontSize: 12, fontWeight: 900, color: accent, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
             {idx}
           </span>
           <span
@@ -219,11 +220,12 @@ function ExecutiveOpenItem({ level, check, onCheckOpen }: { level: LevelId; chec
 }
 
 export const ScorecardCard = ({ level, title, accentColor, record, isLoading, isRefreshing, error, mode, onCheckOpen }: Props) => {
+  const { levelInfo } = useModelContext();
   if (isLoading) {
     // Sized from LEVEL_CHECK_COUNT (fixed regardless of app data) so the
     // skeleton occupies the same footprint as the real card — otherwise the
     // page reflows when this level's query (L1 in particular) finally lands.
-    const rowCount = LEVEL_CHECK_COUNT[level] ?? 6;
+    const rowCount = levelInfo(level).checkCount || 6;
     return (
       <CardShell accentColor={accentColor}>
         <div style={{ padding: "11px 13px 10px", borderBottom: "1px solid var(--line, #E3E6EB)" }}>
@@ -281,7 +283,7 @@ export const ScorecardCard = ({ level, title, accentColor, record, isLoading, is
   }
 
   const { current, total } = parseScore(record);
-  const checkKeys = Object.keys(record).filter((k) => !k.toLowerCase().includes("score"));
+  const checkKeys = checkKeysOf(record);
 
   if (mode === "engineer") {
     return (
@@ -289,8 +291,8 @@ export const ScorecardCard = ({ level, title, accentColor, record, isLoading, is
         <CardShell accentColor={accentColor}>
           <CardHeader level={level} title={title} accentColor={accentColor} current={current} total={total} />
           <div style={{ display: "flex", flexDirection: "column" }}>
-            {checkKeys.map((key) => (
-              <EngineerRow key={key} level={level} checkKey={key} value={String(record[key])} onCheckOpen={onCheckOpen} />
+            {checkKeys.map((key, i) => (
+              <EngineerRow key={key} level={level} position={i + 1} accent={accentColor} checkKey={key} value={String(record[key])} onCheckOpen={onCheckOpen} />
             ))}
           </div>
         </CardShell>
@@ -333,7 +335,7 @@ export const ScorecardCard = ({ level, title, accentColor, record, isLoading, is
               <span style={{ fontSize: 11, color: "var(--ink-2, #6F747F)" }}>{current}/{total} checks met</span>
             </div>
           </div>
-          <span style={{ fontSize: 11, lineHeight: 1.5, color: "var(--ink-2, #6F747F)" }}>{LEVEL_META[level].outcome}</span>
+          <span style={{ fontSize: 11, lineHeight: 1.5, color: "var(--ink-2, #6F747F)" }}>{levelInfo(level).outcome}</span>
           {failing.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 11, borderTop: "1px solid var(--line-soft, #F2F4F7)" }}>
               {quickWins.length > 0 && (

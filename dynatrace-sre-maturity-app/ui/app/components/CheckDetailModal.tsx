@@ -5,7 +5,8 @@ import { ProgressCircle } from "@dynatrace/strato-components-preview/content";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
 import { useAppFunction, useDql } from "../hooks/useDql";
 import { useDqlWithCache } from "../hooks/useDqlWithCache";
-import { CHECK_DETAIL_CONFIGS, LEVEL_META, CheckDetailConfig } from "./checkDetailConfigs";
+import { CHECK_DETAIL_CONFIGS, CheckDetailConfig } from "./checkDetailConfigs";
+import { useModelContext } from "../hooks/MaturityModelContext";
 import { HardcodedBadge } from "./HardcodedBadge";
 import { SmartscapeViewMenu } from "./SmartscapeViewMenu";
 
@@ -1538,8 +1539,10 @@ export function CheckDetailModal({ checkKey, currentValue, appId, accentColor, o
   const appInfo = useAppInfo(appId);
   const cloudAccountInfo = useCloudAccountInfo(appId);
 
-  const levelInfo = config ? LEVEL_META[config.level] : null;
-  const levelLabel = levelInfo ? `${config!.level} — ${levelInfo.title}` : "";
+  // The level that holds this check in the customer's model (its built-in level when the model is the built-in one).
+  const { levelOfCheck } = useModelContext();
+  const levelInfo = levelOfCheck(checkKey) ?? null;
+  const levelLabel = levelInfo ? `${levelInfo.id} — ${levelInfo.title}` : "";
 
   const siblingIndex = siblings.findIndex((s) => s.key === checkKey);
 

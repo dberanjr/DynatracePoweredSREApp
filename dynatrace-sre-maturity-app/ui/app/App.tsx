@@ -23,6 +23,7 @@ import { AboutPage } from "./pages/AboutPage";
 import { DefinitionsPage } from "./pages/DefinitionsPage";
 import { LookupsPage } from "./pages/LookupsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { MaturityModelProvider } from "./hooks/MaturityModelContext";
 import { CoveragePage } from "./pages/CoveragePage";
 import { ReadinessPage } from "./pages/ReadinessPage";
 import { appIdFromEntityTags, APP_ID_MAP_PATH, expandAppId } from "./queries/maturityQueries";
@@ -192,6 +193,7 @@ export const App = () => {
           </MessageContainer>
         )}
         <ErrorBoundary>
+          <MaturityModelProvider>
           <Routes>
             <Route path="/" element={<ErrorBoundary><LandingPage /></ErrorBoundary>} />
             <Route path="/overview" element={<ErrorBoundary><Home appId={appId} timeframe={timeframe} /></ErrorBoundary>} />
@@ -210,6 +212,7 @@ export const App = () => {
             <Route path="/settings" element={<ErrorBoundary><SettingsPage /></ErrorBoundary>} />
             <Route path="/about" element={<ErrorBoundary><AboutPage /></ErrorBoundary>} />
           </Routes>
+          </MaturityModelProvider>
         </ErrorBoundary>
       </Page.Main>
     </Page>
